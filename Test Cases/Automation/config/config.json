@@ -1,4 +1,9 @@
 {
+  "_说明": {
+    "targetIdentity": "本轮目标设备（广播名后四位，逗号分隔可多个）",
+    "devices": "已登记设备：model 对应 device_specs/<model>.json；mac 精确匹配优先，identity（名称后四位）兜底",
+    "params": "通用测试参数，未写的键使用内置默认值"
+  },
   "targetIdentity": "9AA0",
   "devices": [
     {"model": "Cerelax-Pro", "namePrefix": "Cerelax", "mac": "BC:93:2A:3F:85:17", "identity": "8517"},
@@ -8,6 +13,26 @@
     {"model": "OB6000C", "namePrefix": "OB6000C", "mac": "78:1C:9D:E4:6C:6B", "identity": "6C6B"}
   ],
   "params": {
+    "_说明": {
+      "scanTimeoutMs": "单次 BLE 扫描的等待时长（ms）",
+      "scanRetryIntervalMs": "扫描未命中目标时的重试间隔（ms）",
+      "connectTimeoutMs": "连接设备的超时（ms）",
+      "readyTimeoutMs": "连接后等待设备进入 READY 状态的超时（ms）",
+      "dataTimeoutMs": "起流后等待首批数据的超时（ms）",
+      "initTimeoutMs": "SensorProfile.init() 的超时（ms）",
+      "packageSampleCount": "init() 的每包样本数（单个数据包包含的样本数），同时用于每批样本数断言",
+      "powerRefreshMs": "init() 的电量刷新间隔（ms）",
+      "caseSettleMs": "用例收尾/释放连接后的稳定等待（ms）",
+      "collectSeconds": "起流采集时长（秒），用于采样率、数据流等统计",
+      "minSamples": "判定采到有效数据的最小样本数（默认 1）",
+      "manualPauseSeconds": "需人工介入用例的提示暂停时长（秒）",
+      "perfMeasureSeconds": "性能/采样率测量的计时时长（秒）",
+      "sampleRateTolerance": "采样率容差比例（0.05 = ±5%）",
+      "longevityStreamSeconds": "长稳测试的起流时长（秒）",
+      "binPath": "单 bin 回放/解析使用的设备端文件路径",
+      "multiBinPaths": "多 bin 同步回放的文件列表（少于 2 个时相关用例 SKIP）",
+      "multiReplayEnabled": "是否启用多 bin 同步回放"
+    },
     "scanTimeoutMs": 5000,
     "scanRetryIntervalMs": 10000,
     "connectTimeoutMs": 15000,
