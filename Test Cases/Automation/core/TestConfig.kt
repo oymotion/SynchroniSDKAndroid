@@ -30,7 +30,7 @@ object TestConfig {
     /** 本轮目标设备 identity（逗号分隔，可多个）。 */
     val TARGET_IDENTITY: String get() = config.targetIdentity
 
-    /** demo 页运行时切换目标设备（逗号分隔多 identity，如 "8517,9AA7"）。 */
+    /** demo 页运行时切换目标设备（逗号分隔多 identity，如 "9746,9A9B"）。 */
     fun setTargetIdentity(value: String) = ConfigStore.setTargetIdentity(value)
 
     /** 目标设备写回设备端外部 config.json；返回是否成功。 */
@@ -92,6 +92,14 @@ object TestConfig {
     val LONGEVITY_STREAM_SECONDS: Long get() = config.params.longevityStreamSeconds
     val BIN_PATH: String get() = config.params.binPath
 
+    // ---- SDK 版本基线（升级 AAR 时只改这里） ----
+
+    /** 当前 AAR 期望的 SDK 版本前缀（`getVersion()` 形如 `1.5.0+g14693da5`）。 */
+    const val EXPECTED_SDK_VERSION_PREFIX: String = "1.5.0"
+
+    /** 当前 AAR 期望的 native C API 版本（`SensorController.getCapiVersion()`）。 */
+    const val EXPECTED_CAPI_VERSION: Int = 26
+
     // ---- 查询 ----
 
     /** 按 identity 在设备清单里查找。 */
@@ -107,7 +115,7 @@ object TestConfig {
      *
      * 注意：devices 清单可同时登记多台设备（多设备用例），所以 mac 命中只能说明
      * 它是「已登记设备」，还必须其 identity 属于本轮 [targetIdentities] 才算是目标，
-     * 否则登记了 gForceMax / OB6000C 后，测 Cerelax 时会把它们也误判为目标。
+     * 否则多设备登记后，测某型号时会把其它已登记设备误判为目标。
      */
     fun matchesTarget(device: BleDevice): Boolean {
         val entry = deviceByMac(device.mac)

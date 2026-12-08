@@ -11,6 +11,8 @@ import com.oymotion.sensorcapiktdemo.cerelaxpro.CerelaxTestSupport.log
 import com.oymotion.sensorcapiktdemo.cerelaxpro.CerelaxTestSupport.pauseForManual
 import com.oymotion.sensorcapiktdemo.cerelaxpro.CerelaxTestSupport.scanTargetWithRetry
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -35,7 +37,7 @@ import java.util.concurrent.TimeUnit
  *   - Python 的 subprocess 崩溃隔离（CTRL-BND-001 / CTRL-ROB-001）在 Android 用 JUnit
  *     @Test(timeout=...) 代替；非法参数若导致 native 崩溃会直接 fail 整个测试进程。
  *   - Python 的 getBLEBackendName / checkSetupDongle（bleak/bumble 后端切换、USB dongle）
- *     在 Android 不存在对应概念，标 @Ignore 保留追溯。
+ *     在 Android 不存在对应概念，已从用例集中删除。
  *   - Python 的 asyncScan 在 Android 无独立接口（scan 本身即 suspend/coroutine）。
  *   - Python 的 getConnectedDevices 在 Android 无对应，仅保留 getConnectedSensors。
  *   - Python 的"批量 runner test_ctrl_scan_all.py"由 AndroidJUnit4/Gradle 天然承担，无需单独脚本。
@@ -78,10 +80,12 @@ class CerelaxScanTest {
             true to false
         }
 
-    /** 安全调用 scan（suspend），蓝牙关闭等异常场景下返回空列表。 */
+    /** 安全调用 scan（suspend），蓝牙关闭等异常场景下返回空列表（含强制超时兜底，避免 native 不回调挂起）。 */
     private suspend fun safeScan(timeoutMs: Int): List<BleDevice> =
         try {
-            controller.scan(timeoutMs)
+            withTimeoutOrNull((timeoutMs + 2000).toLong()) {
+                controller.scan(timeoutMs)
+            } ?: emptyList()
         } catch (e: Exception) {
             log("scan 抛异常 ${e.javaClass.simpleName}: ${e.message}")
             emptyList()
@@ -263,23 +267,9 @@ class CerelaxScanTest {
         assertTrue("断开后 getConnectedSensors 不应含 ${target.mac}", target.mac !in afterMacs)
     }
 
-    /** CTRL-FUNC-010：getBLEBackendName。Android 无后端切换（原生 BLE），标记不适用。 */
-    @Ignore("Android 不适用：SDK 固定使用系统原生 BLE，无 bleak/bumble 后端切换与 getBLEBackendName")
+    /** CTRL-FUNC-010：getVersion 返回非空且为 x.y.z 版本号格式。auto（无需设备）。 */
     @Test
-    fun ctrlFunc010_getBLEBackendName_notApplicableOnAndroid() {
-        // 桌面专属（bleak/bumble 后端），Android 无对应 API。
-    }
-
-    /** CTRL-FUNC-011：checkSetupDongle。Android 无 USB dongle 概念，标记不适用。 */
-    @Ignore("Android 不适用：无 USB BLE dongle / WinUSB 驱动引导流程，checkSetupDongle 为桌面专属")
-    @Test
-    fun ctrlFunc011_checkSetupDongle_notApplicableOnAndroid() {
-        // 桌面专属，Android 无对应 API。
-    }
-
-    /** CTRL-FUNC-012：getVersion 返回非空且为 x.y.z 版本号格式。auto（无需设备）。 */
-    @Test
-    fun ctrlFunc012_getVersion_nonEmptyAndFormatted() {
+    fun ctrlFunc010_getVersion_nonEmptyAndFormatted() {
         val version = controller.getVersion()
         log("getVersion = $version")
         assertTrue("getVersion 应返回非空", version.isNotEmpty())
@@ -289,10 +279,10 @@ class CerelaxScanTest {
         )
     }
 
-    /** CTRL-FUNC-013：terminate 重复调用不抛异常。 */
+    /** CTRL-FUNC-011：terminate 重复调用不抛异常。 */
     @Ignore("SensorController.terminate() 会销毁全局单例且不可重建，同 instrumentation 进程内后续用例全部连锁失败；需独立进程单独执行")
     @Test
-    fun ctrlFunc013_terminate_idempotent() = runBlocking<Unit> {
+    fun ctrlFunc011_terminate_idempotent() = runBlocking<Unit> {
         val target = requireTarget()
         val profile = connectReady(controller, target)
         assertNotNull("应先成功连接", profile)
@@ -408,9 +398,9 @@ class CerelaxScanTest {
         assertFalse("最终 isScanning 应为 false", controller.isScanning)
     }
 
-    /** CTRL-FUNC-014：扫描进行中 scanOnce 一次性取当前设备列表，回调返回且不崩溃。auto（无需目标设备）。 */
+    /** CTRL-FUNC-012：扫描进行中 scanOnce 一次性取当前设备列表，回调返回且不崩溃。auto（无需目标设备）。 */
     @Test
-    fun ctrlFunc014_scanOnce_oneShotReturnsList() {
+    fun ctrlFunc012_scanOnce_oneShotReturnsList() {
         val latch = CountDownLatch(1)
         val devices = CopyOnWriteArrayList<BleDevice>()
         controller.startScan(1000)
@@ -425,9 +415,9 @@ class CerelaxScanTest {
         assertTrue("扫描中 scanOnce 应回调一次当前设备列表", called)
     }
 
-    /** CTRL-FUNC-015：onScanStateChange 在 startScan/stopScan 时分别回调 true/false。auto（无需目标设备）。 */
+    /** CTRL-FUNC-013：onScanStateChange 在 startScan/stopScan 时分别回调 true/false。auto（无需目标设备）。 */
     @Test
-    fun ctrlFunc015_onScanStateChange_startStopCallbacks() {
+    fun ctrlFunc013_onScanStateChange_startStopCallbacks() {
         val states = CopyOnWriteArrayList<Boolean>()
         controller.setOnScanStateChangeListener { scanning, _ -> states.add(scanning) }
         controller.startScan(1000)
@@ -439,11 +429,20 @@ class CerelaxScanTest {
         assertTrue("stopScan 应回调 scanning=false，实际=$states", states.contains(false))
     }
 
-    /** CTRL-FUNC-016：getCapiVersion 返回正整数（native capi 版本）。auto（无需设备）。 */
+    /** CTRL-FUNC-014：getCapiVersion / getVersion 与当前 AAR 基线一致。auto（无需设备）。 */
     @Test
-    fun ctrlFunc016_getCapiVersion_positive() {
+    fun ctrlFunc014_getCapiVersion_positive() {
         val version = SensorController.getCapiVersion()
-        log("getCapiVersion = $version（getVersion = ${controller.getVersion()}）")
-        assertTrue("getCapiVersion 应为正整数，实际=$version", version > 0)
+        val sdk = controller.getVersion()
+        log("getCapiVersion = $version（getVersion = $sdk）")
+        assertEquals(
+            "getCapiVersion 应为 ${TestConfig.EXPECTED_CAPI_VERSION}，实际=$version",
+            TestConfig.EXPECTED_CAPI_VERSION,
+            version,
+        )
+        assertTrue(
+            "getVersion 应以 ${TestConfig.EXPECTED_SDK_VERSION_PREFIX} 开头，实际=$sdk",
+            sdk.startsWith(TestConfig.EXPECTED_SDK_VERSION_PREFIX),
+        )
     }
 }

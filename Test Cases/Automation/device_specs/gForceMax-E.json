@@ -1,7 +1,7 @@
 {
-  "model": "gForceMax",
-  "type": "EMG 腕带（8 通道肌电 + 手势识别 + 13 通道 IMU[acc3+gyro3+euler3+quat4] + 8 通道电极接触检测）",
-  "namePrefix": "gForceMax",
+  "model": "gForceMax-E",
+  "type": "科研版 EMG 腕带（8 通道肌电 + 手势识别 + 13 通道 IMU[acc3+gyro3+euler3+quat4] + 8 通道电极接触检测）",
+  "namePrefix": "gForceMax-E",
   "streams": {
     "NTF_EMG": {"supported": true, "channels": 8},
     "NTF_GEST": {"supported": true, "channels": 1},

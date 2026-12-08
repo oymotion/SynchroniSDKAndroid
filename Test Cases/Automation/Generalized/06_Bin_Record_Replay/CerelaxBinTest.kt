@@ -201,6 +201,31 @@ class CerelaxBinTest {
         }
     }
 
+    /**
+     * 等待各成员批数稳定（连续 stableMs 无变化）后返回快照；超时返回最后一次观测值。
+     * stopBinReplay 是异步返回的，回放线程退出前可能再投递一批已解码数据。
+     */
+    private fun settleBatches(
+        collectors: List<ReplayCollector>,
+        stableMs: Long = 1_000,
+        timeoutMs: Long = 5_000,
+    ): List<Int> {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var last = collectors.map { it.batches.get() }
+        var stableSince = System.currentTimeMillis()
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(200)
+            val now = collectors.map { it.batches.get() }
+            if (now != last) {
+                last = now
+                stableSince = System.currentTimeMillis()
+            } else if (System.currentTimeMillis() - stableSince >= stableMs) {
+                break
+            }
+        }
+        return last
+    }
+
     // =====================================================================================
     // BIN-FUNC-*：录制 / 回放 / 解析
     // =====================================================================================
@@ -229,7 +254,35 @@ class CerelaxBinTest {
         assertTrue("deviceName 应非空", i.deviceName.isNotEmpty())
         assertTrue("durationSec 应 > 0", i.durationSec > 0)
         assertNotNull("deviceInfo 应非 null", i.deviceInfo)
-        CerelaxTestSupport.log("BIN-FUNC-002 mac=${i.mac} deviceName=${i.deviceName} durationSec=${i.durationSec}")
+        // 元数据字段：数值非负（chipType/configVersion 0 表示未知，时间戳无 DATA 记录时为 0）
+        // featureMap / notifyDataFlag 是位图：bin 中低 32 位会符号扩展到 64 位，
+        // bit31 置位时按有符号 long 显示为负，故不能判 >= 0，仅按低 32 位无符号十六进制记录
+        assertTrue("configVersion 应 >= 0", i.configVersion >= 0)
+        assertTrue("chipType 应 >= 0", i.chipType >= 0)
+        assertTrue("firstDataTsMs 应 >= 0", i.firstDataTsMs >= 0)
+        assertTrue("lastDataTsMs 应 >= 0", i.lastDataTsMs >= 0)
+        assertNotNull("sensorDatas 应非 null", i.sensorDatas)
+        // 每条流的 BinSensorDataConfig 换算元数据（16 位浮点→μV 的核心）
+        // 注：resolutionBits/packageSampleCount 在部分流（事件/命令类）可能未记录为 0，故按值域断言而非 >0
+        for (cfg in i.sensorDatas) {
+            assertTrue("sensorDatas.dataType 应 > 0，实际=${cfg.dataType}", cfg.dataType > 0)
+            assertTrue("sensorDatas.channelCount 应 > 0，实际=${cfg.channelCount}", cfg.channelCount > 0)
+            assertTrue("sensorDatas.sampleRate 应 >= 0", cfg.sampleRate >= 0.0)
+            assertTrue("sensorDatas.k 应 >= 0，实际=${cfg.k}", cfg.k >= 0.0)
+            assertTrue(
+                "sensorDatas.channelMask 应非 0（位图），实际=0x${cfg.channelMask.toULong().toString(16)}",
+                cfg.channelMask != 0L
+            )
+            assertTrue("sensorDatas.resolutionBits 应 ∈ [0,32]，实际=${cfg.resolutionBits}", cfg.resolutionBits in 0..32)
+            assertTrue("sensorDatas.resolutionSigned 应 ∈ {0,1}", cfg.resolutionSigned == 0 || cfg.resolutionSigned == 1)
+            assertTrue("sensorDatas.packageSampleCount 应 >= 0", cfg.packageSampleCount >= 0)
+        }
+        CerelaxTestSupport.log(
+            "BIN-FUNC-002 mac=${i.mac} streams=${i.sensorDatas.size} cfg=${i.configVersion} chip=${i.chipType} " +
+                "featureMap=0x${(i.featureMap and 0xFFFFFFFFL).toString(16)} " +
+                "notifyDataFlag=0x${(i.notifyDataFlag and 0xFFFFFFFFL).toString(16)} " +
+                "detail=${i.sensorDatas.joinToString(";") { "dt=${it.dataType} k=${it.k} resBits=${it.resolutionBits} pkg=${it.packageSampleCount}" }}"
+        )
     }
 
     /** BIN-FUNC-003：getBinFileInfo 对不存在/空路径返回 null 或 valid=false。 */
@@ -467,7 +520,7 @@ class CerelaxBinTest {
     @Test(timeout = 180000)
     fun binFunc010_multiReplayGroup() = runBlocking<Unit> {
         assumeTrue(
-            "multiReplayEnabled=false（SDK JNI 已知 SIGABRT 杀进程，见 config.json），跳过",
+            "multiReplayEnabled=false（config.json 显式关闭多文件同步回放），跳过",
             TestConfig.MULTI_REPLAY_ENABLED
         )
         val group = groupBins()
@@ -492,15 +545,17 @@ class CerelaxBinTest {
             )
             assertTrue("成员 $i DataType 集合应非空", c.types.isNotEmpty())
         }
-        val beforeStop = collectors.map { it.batches.get() }
         macs.forEach { mac ->
             val r = controller.stopBinReplay(mac)
             CerelaxTestSupport.log("stopBinReplay($mac) -> $r")
             assertTrue("stopBinReplay($mac) 应成功，实际=$r", !r.startsWith("Error"))
         }
-        Thread.sleep(3_000)
+        // stopBinReplay 异步返回：回放线程退出前可能再投递最后一批数据。
+        // 先等批数稳定再取基线，验证停止后不再继续增长。
+        val settled = settleBatches(collectors)
+        Thread.sleep(2_000)
         collectors.forEachIndexed { i, c ->
-            assertEquals("停止后成员 $i 数据不应继续增长", beforeStop[i], c.batches.get())
+            assertEquals("停止并稳定后成员 $i 数据不应继续增长", settled[i], c.batches.get())
         }
     }
 
@@ -569,9 +624,9 @@ class CerelaxBinTest {
     /** BIN-BND-002：multiReplayBinFile 空列表/单文件/无效/重复 MAC 不崩溃。 */
     @Test(timeout = 120000)
     fun binBnd002_multiReplayInvalidInputs() = runBlocking<Unit> {
-        // 多文件回放默认关闭：已知 JNI SIGABRT 会杀进程，开启前不得调用 multiReplayBinFile。
+        // 多文件回放统一走配置开关门禁（SDK 1.5.0 已修复 JNI 崩溃，默认启用）。
         assumeTrue(
-            "multiReplayEnabled=false（SDK JNI 已知 SIGABRT 杀进程，见 config.json），跳过",
+            "multiReplayEnabled=false（config.json 显式关闭多文件同步回放），跳过",
             TestConfig.MULTI_REPLAY_ENABLED
         )
         // 空列表
@@ -660,7 +715,7 @@ class CerelaxBinTest {
     @Test(timeout = 180000)
     fun binRob002_multiReplayGroupControlIdempotent() = runBlocking<Unit> {
         assumeTrue(
-            "multiReplayEnabled=false（SDK JNI 已知 SIGABRT 杀进程，见 config.json），跳过",
+            "multiReplayEnabled=false（config.json 显式关闭多文件同步回放），跳过",
             TestConfig.MULTI_REPLAY_ENABLED
         )
         val group = groupBins()

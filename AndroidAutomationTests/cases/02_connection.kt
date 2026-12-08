@@ -71,7 +71,7 @@ private suspend fun TestContext.targetProfile(): SensorProfile {
 
 val connectionCases = listOf(
     // =====================================================================================
-    // DEV-SM-001 ~ DEV-SM-020（与 Instrumentation CerelaxConnectionTest 逐条对应）
+    // DEV-SM-001 ~ DEV-SM-018（与 Instrumentation CerelaxConnectionTest 逐条对应）
     // =====================================================================================
     auto("DEV-SM-001", "connect 后状态迁移到 Ready", CHAPTER, Priority.P0) {
         val p = requireTarget()
@@ -286,6 +286,10 @@ val connectionCases = listOf(
         val stateDisconnected = pollUntil({ p.getDeviceState() == DeviceState.DISCONNECTED }, 120_000)
         check(stateDisconnected, "断链后 deviceState 应 DISCONNECTED")
         check(errors.isNotEmpty(), "断链应触发 onError 回调")
+        // 自动重连窗口内 isAutoReconnecting 应为 true（属性应反映重连过程）。
+        val sawReconnecting = pollUntil({ p.isAutoReconnecting() }, 15_000)
+        log("自动重连窗口内 isAutoReconnecting=$sawReconnecting")
+        check(sawReconnecting, "自动重连窗口内 isAutoReconnecting 应为 true（轮询 15s 未观测到）")
 
         promptManual("③ 请【重新开启待测设备电源】（或移回范围），开机后点「我已执行，继续」。")
         var recovery = "auto"
@@ -666,26 +670,7 @@ val connectionCases = listOf(
         )
         "disconnect idempotent"
     },
-    manual(
-        "DEV-SM-017", "BLE MTU 协商与分包正确性", CHAPTER, Priority.P2,
-        steps = listOf(
-            "Android 不适用：Android SDK 未暴露 MTU 协商接口；" +
-                "分包正确性由底层 BLE 栈保证，需抓包/仪器人工验证。",
-        ),
-    ),
-    manual(
-        "DEV-SM-018", "配对/bond 信息持久与免配对重连", CHAPTER, Priority.P2,
-        steps = listOf(
-            "Android 不适用：依赖系统蓝牙配对/bond 状态，需人工在系统设置配对后验证免配对重连。",
-        ),
-    ),
-    manual(
-        "DEV-SM-019", "广播间隔与重连退避", CHAPTER, Priority.P2,
-        steps = listOf(
-            "Android 不适用：广播间隔与重连退避为底层 BLE 栈时序，Android SDK 未暴露可断言接口，需抓包验证。",
-        ),
-    ),
-    auto("DEV-SM-020", "isAutoReconnecting 非恢复态恒为 false", CHAPTER) {
+    auto("DEV-SM-017", "isAutoReconnecting 非恢复态恒为 false", CHAPTER) {
         val p = requireTarget()
         check(!p.isAutoReconnecting(), "未连接时 isAutoReconnecting 应为 false")
 
@@ -702,5 +687,29 @@ val connectionCases = listOf(
         waitFor({ p.getDeviceState() == DeviceState.DISCONNECTED }, TestConfig.READY_TIMEOUT_MS, "Disconnected")
         check(!p.isAutoReconnecting(), "主动断开后 isAutoReconnecting 应为 false")
         "isAutoReconnecting=false"
+    },
+    // DEV-SM-018：断开后重新扫描仍能发现同一台设备（防止 SDK 把已知设备当“已连接”过滤掉）。
+    auto("DEV-SM-018", "disconnect 后重新 scan 可再次发现设备", CHAPTER, Priority.P1, 180_000) {
+        val p = requireTarget()
+        val mac = p.device.mac
+        check(p.connect(), "connect 应成功")
+        waitFor({ p.isReady() }, TestConfig.READY_TIMEOUT_MS, "Ready")
+        check(p.disconnect(), "disconnect 应返回 true")
+        waitFor({ p.getDeviceState() == DeviceState.DISCONNECTED }, TestConfig.READY_TIMEOUT_MS, "Disconnected")
+
+        // 断开后设备重新广播；扫描失败按 scanRetryIntervalMs 重试，规避 BLE 广播间隔抖动。
+        var found = scanTarget()
+        var attempt = 1
+        while (found == null && attempt < 3) {
+            attempt++
+            delay(TestConfig.SCAN_RETRY_INTERVAL_MS)
+            found = scanTarget()
+        }
+        check(found != null, "断开后重新 scan 应在 $attempt 次内发现设备 $mac（请确认设备仍在范围内）")
+        check(
+            found!!.mac.equals(mac, ignoreCase = true),
+            "重新扫描到的 MAC 应一致（scan=${found!!.mac} expect=$mac）",
+        )
+        "rescanned mac=${found!!.mac} attempts=$attempt"
     },
 )

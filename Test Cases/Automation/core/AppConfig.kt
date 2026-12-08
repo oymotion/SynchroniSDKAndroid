@@ -39,8 +39,8 @@ data class AutomationParams(
     val binPath: String = "",
     /** 多文件同步回放用的预录 bin（显式配对，对应 RN 的 MULTI_BIN_PATHS）；不足 2 个时相关用例 SKIP。 */
     val multiBinPaths: List<String> = emptyList(),
-    /** 多文件同时回放开关。已知 Android 原生层会杀进程，默认关闭；修复后改外部 config.json 开启。 */
-    val multiReplayEnabled: Boolean = false,
+    /** 多文件同时回放开关。SDK 1.5.0 已修复 JNI 局部引用崩溃，默认启用；如需规避可设 false。 */
+    val multiReplayEnabled: Boolean = true,
 )
 
 /** 自动化运行配置（对应 Python `config.py`）。 */
@@ -87,12 +87,11 @@ data class AppConfig(
     companion object {
         /** 内置默认值：与 `Test Cases/Automation/config/config.json` 保持一致。 */
         val DEFAULT = AppConfig(
-            targetIdentity = "9746",
+            targetIdentity = "9A9B",
             devices = listOf(
-                TestDevice("Cerelax-Pro", "Cerelax", "BC:93:2A:3F:85:17", "8517"),
                 TestDevice("Cerelax-Pro", "Cerelax", "BC:93:2A:3F:97:46", "9746"),
-                TestDevice("gForceMax", "gForceMax", "BC:93:2A:3F:9A:A7", "9AA7"),
                 TestDevice("OB6000C", "OB6000C", "78:1C:9D:E4:6C:6B", "6C6B"),
+                TestDevice("gForceMax-E", "gForceMax-E", "BC:93:2A:3F:9A:9B", "9A9B"),
             ),
             params = AutomationParams(
                 binPath = "/storage/emulated/0/Documents/sensorsdklog/multi_1794826218381_0.bin",

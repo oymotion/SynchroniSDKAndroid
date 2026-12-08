@@ -24,7 +24,7 @@ import org.junit.runner.RunWith
  *     不硬编码 EMG/EEG 等型号专属值。gForceUltra 的 EMG_SAMPLE_RATE（PARAM-FUNC-004）在 Cerelax
  *     映射为 spec.sampleRates 的 EEG_SAMPLE_RATE。
  *   - gForceUltra 无 EEG，其 PARAM-FUNC-005/006 原为 SKIP；Cerelax 有 EEG，正常执行。
- *   - PARAM-FUNC-009（NEUCIR_*）Cerelax 非 NeuCir 设备，标 @Ignore。
+ *   - PARAM-FUNC-009（NEUCIR_*）按 spec 运行时判定，设备不支持则 SKIP。
  *
  * 返回语义（与 Python 一致）：setParam/getParam 返回 String，成功非 "Error" 开头，
  * 失败/不支持以 "Error" 开头。
@@ -188,11 +188,17 @@ class CerelaxParamTest {
         val p = connectReady(device)
         assertTrue("init 失败", init(p))
 
+        // spec 未声明滤波能力才跳过；声明了就必须能以 FILTER 聚合列表读到，否则属能力不符（FAIL）
+        val declaredFilters = TestConfig.targetSpec().filters.filterValues { it }.keys
+        assumeTrue("spec 未声明 FILTER 能力，跳过", declaredFilters.isNotEmpty())
         // 单键 getParam 可能返回 Not supported（实测 FILTER_50HZ），改读 FILTER 聚合列表
         val agg = safeGetParam(p, "FILTER")
-        assumeTrue("设备无 FILTER 聚合开关（$agg），spec 声明与实际能力不一致", !isError(agg) && agg.contains("|"))
+        assertTrue(
+            "spec 声明了 FILTER($declaredFilters)，但设备 getParam(FILTER) 返回 $agg",
+            !isError(agg) && agg.contains("|")
+        )
         val entries = CerelaxSpec.parseSwitchList(agg)
-        assumeTrue("FILTER 列表无法解析: $agg", entries.isNotEmpty())
+        assertTrue("FILTER 列表无法解析: $agg", entries.isNotEmpty())
 
         val failed = mutableListOf<String>()
         for ((key, orig) in entries) {
@@ -422,10 +428,15 @@ class CerelaxParamTest {
         p.disconnect()
     }
 
-    /** PARAM-FUNC-009：NEUCIR_* —— Cerelax 非 NeuCir 设备，不适用。 */
-    @Ignore("Cerelax 非 NeuCir 设备，NEUCIR_* 参数不适用")
-    @Test
-    fun paramFunc009_neucir_notApplicable() = Unit
+    /** PARAM-FUNC-009：NEUCIR_* 参数（设备具备 NEUCIR 能力才验证，否则 SKIP）。 */
+    @Test(timeout = 300000)
+    fun paramFunc009_neucir_keys() = runBlocking<Unit> {
+        assumeTrue("设备不支持 NEUCIR，跳过", TestConfig.targetSpec().supports("NTF_NEUCIR"))
+        val device = requireTarget()
+        val p = connectReady(device)
+        val agg = safeGetParam(p, "NEUCIR")
+        assertTrue("设备声明 NEUCIR 但 getParam(NEUCIR) 返回 $agg", !isError(agg))
+    }
 
     /** PARAM-FUNC-010：DEBUG_BLE_DATA_PATH / DEBUG_LOG_PATH（不支持则记录跳过）。 */
     @Test
@@ -529,7 +540,7 @@ class CerelaxParamTest {
     /** 采样率参数可设置性验证：读当前值 -> 逐档 set + 读回 -> 还原原值。 */
     private suspend fun verifySampleRateSettable(key: String) {
         val sr = spec().sampleRates[key]
-        assumeTrue("spec 未注册 $key（本型号无该能力），跳过", sr != null)
+        assumeTrue("本型号不支持 $key 对应流（无该能力），跳过", sr != null)
 
         val device = requireTarget()
         val p = connectReady(device)

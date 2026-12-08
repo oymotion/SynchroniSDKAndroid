@@ -1,35 +1,37 @@
-# gForceMax 腕带 SDK 测试用例（总览）
+# gForceMax-E（科研版）腕带 SDK 测试用例（总览）
 
-本目录针对 **gForceMax 腕带**，参照 Cerelax Pro 的测试结构，按模块拆分为多个用例文件。每个用例统一标注：测试目的、流程与逻辑、预期结果、有效性说明、是否可自动化、人工介入。用例 ID 沿用源测试计划，便于追溯。
+本目录针对 **gForceMax-E（科研版）腕带**，参照 Cerelax Pro 的测试结构，按模块拆分为多个用例文件。每个用例统一标注：测试目的、流程与逻辑、预期结果、有效性说明、是否可自动化、人工介入。用例 ID 沿用源测试计划，便于追溯。
+
+> 说明：通用 SDK 已不再支持普通版 gForceMax，相关 spec / 配置 / 用例均已移除，本目录仅保留科研版 **gForceMax-E**。
 
 ## 设备信息
 
 | 项 | 内容 |
 |----|------|
-| 设备型号 | gForceMax（EMG 腕带） |
-| 广播名前缀 | `gForceMax`（形如 `gForceMax(9AA7)`） |
+| 设备型号 | gForceMax-E（科研版 EMG 腕带，`E` = 科研版） |
+| 广播名前缀 | `gForceMax-E`（形如 `gForceMax-E(9B)`） |
 | 类型归属 | OYM 命名设备 / 传统 OYMotion 设备（非"新 EMG 设备"） |
 | 核心能力 | NTF_EMG（8 通道肌电）、NTF_GEST（手势）、NTF_IMU（13 通道）、NTF_IMPEDANCE（8 通道电极接触检测） |
 | 采样率 | EMG `500\|1000`（默认 `1000`）；IMU `50\|100\|200`（默认 `50`，以设备回读为准）；IMPEDANCE 固定约 1Hz |
-| SDK 版本 | 1.4.6（Android AAR，`getVersion()` 实测） |
+| SDK 版本 | 1.5.0（Android AAR，`getVersion()` 实测 `1.5.0+g14693da5`） |
 
 ### 设备登记（`Test Cases/Automation/config/config.json`）
 
 | 项 | 值 |
 |----|-----|
-| model | `gForceMax` |
-| namePrefix | `gForceMax` |
-| MAC | `BC:93:2A:3F:9A:A7` |
-| identity | `9AA7` |
-| targetIdentity 默认 | `9746`（Cerelax-Pro）；**测 gForceMax 时改为 `9AA7`** |
+| model | `gForceMax-E` |
+| namePrefix | `gForceMax-E` |
+| MAC | `BC:93:2A:3F:9A:9B` |
+| identity | `9A9B` |
+| targetIdentity 默认 | 当前 `9A9B`（gForceMax-E）；**测 Cerelax-Pro 时改为 `9746`** |
 
 > 设备/身份匹配统一走 `TestConfig.matchesTarget()`（MAC 精确 > 广播名后四位 identity），不硬编码 MAC。
 > 已知现象：部分固件把 `DeviceInfo.modelName` 上报为 `gForceUltra`，这是已知差异；**spec 仍按
-> `Test Cases/Automation/device_specs/gForceMax.json` 加载**，不据此切换型号，也不判 FAIL。
+> `Test Cases/Automation/device_specs/gForceMax-E.json` 加载**，不据此切换型号，也不判 FAIL。
 
-## 已固化能力（单一事实来源：`Test Cases/Automation/device_specs/gForceMax.json`）
+## 已固化能力（单一事实来源：`Test Cases/Automation/device_specs/gForceMax-E.json`）
 
-> 本表是 gForceMax 的"期望基线"，测试据此**硬断言**：spec 标 supported 的流收不到数据 / 通道数偏离即 FAIL；
+> 本表是 gForceMax-E 的"期望基线"，测试据此**硬断言**：spec 标 supported 的流收不到数据 / 通道数偏离即 FAIL；
 > spec 标 unsupported 的流产出数据即 FAIL；能力不存在记 SKIP。
 > 判定口径以 `getDeviceInfo()` 的运行时 `ChannelCount > 0` 为准，**不以** `getParam("NTF_XXX")=="ON"` 判定支持
 > （其对不支持流也可能返回 `ON`）。
@@ -64,11 +66,11 @@
 
 ## 环境与前置条件
 
-- SDK 为 Android AAR `app/libs/sensorcapi-release.aar`，`getVersion()` 实测 1.4.6；构建/真机测试见仓库根 `AGENTS.md` §五。
+- SDK 为 Android AAR `app/libs/sensorcapi-release.aar`，`getVersion()` 实测 `1.5.0+g14693da5`；构建/真机测试见仓库根 `AGENTS.md` §五。
 - 初始化：`SensorController.getInstance()` → `controller.registerBleBridge(context)`，使用 **Android 系统原生 BLE**（无 dongle、无后端切换）。
 - 权限：`BLUETOOTH_SCAN` / `BLUETOOTH_CONNECT`（Android 12+），运行时授予；宿主蓝牙开启。
-- 设备 MAC / identity 写入 `Test Cases/Automation/config/config.json`；测 gForceMax 时把 `targetIdentity` 设为 `9AA7`。
-- 设备上电、在扫描范围内、广播名以 `gForceMax` 开头。
+- 设备 MAC / identity 写入 `Test Cases/Automation/config/config.json`；测 gForceMax-E 时把 `targetIdentity` 设为 `9A9B`。
+- 设备上电、在扫描范围内、广播名以 `gForceMax-E` 开头。
 - 每个测试结束调用静态方法 `SensorController.terminate()`；异常路径也需调用。
 - 连接/起流/停流等操作之间留 ≥100ms 间隔。
 - 测试入口：`.\gradlew.bat :app:compileDebugAndroidTestKotlin`（只编译）、`.\gradlew.bat :app:connectedDebugAndroidTest`（真机执行）。
@@ -86,24 +88,24 @@
 | [07_电量日志调试.md](./07_电量日志调试.md) | `BATT-*` / `LOG-*` |
 | [08_人工硬件用例.md](./08_人工硬件用例.md) | `HW-MAN-*`：人工/仪器用例；`SYS-ROB-*`：系统级异常场景 |
 | [09_异步接口.md](./09_异步接口.md) | `ASYNC-*`：suspend 与 CompletableFuture 变体 |
-| [10_底层接口与边界补充.md](./10_底层接口与边界补充.md) | `MISC-*`：DeviceInfo/INVALID/不适用 Android 接口 |
+| [10_底层接口与边界补充.md](./10_底层接口与边界补充.md) | `MISC-*`：DeviceInfo/INVALID 等底层接口 |
 
-用例总数 **177** 条：01=20、02=20、03=24、04=20、05=12、06=21、07=14、08=14、09=15、10=17。
+用例总数 **154** 条：01=18、02=20、03=23、04=16、05=11、06=20、07=14、08=12、09=12、10=8。
 
 ## 执行方式汇总
 
 | 模块 | auto | semi-auto | manual |
 |------|:----:|:---------:|:------:|
-| 控制器与扫描 | 多数 | 蓝牙开关 | 后端/dongle/扫描状态回调（不适用） |
-| 连接与状态机 | 多数 | 断连/断电恢复、自动重连 | 重连状态变化回调（不适用） |
+| 控制器与扫描 | 多数 | 蓝牙开关 | — |
+| 连接与状态机 | 多数 | 断连/断电恢复、自动重连 | — |
 | 数据流 | 多数 | 长稳值守 | 手势/运动激发（可选） |
 | 参数 | 多数 | — | NEUCIR（不适用） |
-| 多设备同步 | 多数 | — | 双后端对照（不适用） |
+| 多设备同步 | 多数 | — | — |
 | Bin | 多数 | 磁盘不足环境构造 | — |
 | 电量/日志 | 多数 | 电量变化观察 | — |
 | 系统级异常 | 多数 | 蓝牙/息屏/前后台切换 | 飞行模式/多应用竞争 |
 | 异步接口 | 多数 | — | — |
-| 底层接口与边界 | 多数 | INVALID 触发 | 已移除接口（不适用） |
+| 底层接口与边界 | 多数 | INVALID 触发 | — |
 | 人工硬件 | — | 蓝牙开关/断电恢复 | 距离/遮挡等硬件场景 |
 
 ## 判定标准
@@ -132,12 +134,11 @@
 |------|----------|
 | `@smoke` | 优先级 = P0 |
 | `@regression` | 全部用例 |
-| `@connection` | CTRL-* / DEV-SM-* / HW-MAN-001/003/006 |
-| `@data-parse` | DATA-* / BIN-* / MISC-006 |
+| `@connection` | CTRL-* / DEV-SM-* / HW-MAN-001/002/003 |
+| `@data-parse` | DATA-* / BIN-* / MISC-001 |
 | `@param` | PARAM-* |
 | `@state` | DEV-SM-* |
 | `@semi-auto` / `@manual` | 对应 `可自动化` 字段 |
-| `@not-applicable-android` | 标题/有效性说明标注"Android 不适用"的用例 |
 
 ## 接口 → 用例映射（覆盖率追踪）
 
@@ -150,15 +151,15 @@
 | SensorController | `setOnScanResultListener` | CTRL-FUNC-005 | CTRL-FUNC-006 |
 | SensorController | `requireSensor/getSensor` | CTRL-FUNC-007/008 | CTRL-FUNC-007/008（非法 MAC） |
 | SensorController | `getConnectedSensors` | CTRL-FUNC-009 | DEV-SM-004 |
-| SensorController | `getVersion` | CTRL-FUNC-012 | — |
-| SensorController | `terminate()`（静态） | CTRL-FUNC-013 | CTRL-FUNC-013（重复调用） |
+| SensorController | `getVersion` | CTRL-FUNC-010 | — |
+| SensorController | `terminate()`（静态） | CTRL-FUNC-011 | CTRL-FUNC-011（重复调用） |
 | SensorController | `multiStartDataNotification/multiStopDataNotification` | MULTI-FUNC-001/002 | MULTI-FUNC-003/005 |
 | SensorController | `replayBinFile/pause/resume/stop` | BIN-FUNC-004/005/006 | BIN-FUNC-007、BIN-ROB-003 |
 | SensorController | `multiReplayBinFile` | BIN-FUNC-010 | BIN-BND-002、BIN-ROB-002 |
 | SensorController | `parseBinToCsv/getBinFileInfo` | BIN-FUNC-002/008 | BIN-FUNC-003、BIN-BND-002 |
 | SensorController | `setParam("LOG_PATH"/"DEBUG_ENABLED")`、`log` | LOG-FUNC-001/002/004/005 | LOG-FUNC-002 |
 | SensorProfile | `connect/disconnect` | DEV-SM-001/004 | DEV-SM-002/015 |
-| SensorProfile | `connectAsync/disconnectAsync` | ASYNC-FUNC-002/003 | ASYNC-FUNC-002（无效 MAC）、MISC-FUNC-010 |
+| SensorProfile | `connectAsync/disconnectAsync` | ASYNC-FUNC-002/003 | ASYNC-FUNC-002（无效 MAC） |
 | SensorProfile | `init` | DATA-FUNC-001 | DATA-FUNC-002、DATA-BND-001/002 |
 | SensorProfile | `start/stopDataNotification` | DATA-FUNC-003/004 | DATA-FUNC-002 |
 | SensorProfile | `setParam/getParam` | PARAM-FUNC-001/002/004/011 | PARAM-FUNC-005/006/008、PARAM-BND-001 |
@@ -169,23 +170,8 @@
 | SensorProfile | `setOnDeviceInfoUpdateListener` | DEV-SM-014 | DEV-SM-014（不触发即 SKIP 断言） |
 | SensorData | `getDataType/getSampleRate/getChannelCount` 等 | DATA-FUNC-006 | DATA-FUNC-007、DATA-PERF-001 |
 | SensorData | `clone` | DATA-FUNC-012 | — |
-| SensorData | `startSampleIndex` | MISC-FUNC-006 | DATA-FUNC-007（单调性） |
-| DeviceInfo | public 字段 `*ChannelCount/*SampleRate` | MISC-FUNC-008 | MISC-FUNC-008（spec 偏离） |
-
-### Android 不适用的源用例（保留 ID）
-
-| 用例 ID | 原能力 | Android 侧处理 |
-|---------|--------|----------------|
-| CTRL-FUNC-010 | `getBLEBackendName` 后端识别 | 无后端切换，`@Ignore` |
-| CTRL-FUNC-011 | `checkSetupDongle` 引导 | 无 dongle，`@Ignore` |
-| CTRL-FUNC-014 | `onScanStateChange` 回调 | 无该回调，`@Ignore` |
-| DEV-SM-017 | `onAutoReconnectingStateChange` 回调 | 无该回调，改用 `isAutoReconnecting()`（DEV-SM-016） |
-| MULTI-FUNC-008 | bumble/bleak 双后端对齐 | 无后端切换，`@Ignore` |
-| HW-MAN-002 | dongle 驱动绑定 | 无 dongle，`@Ignore` |
-| HW-MAN-007 | dongle 热插拔 | 无 dongle，等价场景见 HW-MAN-006 |
-| MISC-FUNC-001 | `hasDeviceFoundCallback` 查询 | 无该查询，`@Ignore` |
-| MISC-FUNC-002~005 | `Sample.reset` / `SensorData` 序列化与复用 | 接口已移除，`@Ignore` |
-| MISC-FUNC-009 | `submit` 后台执行器 | 无 `submit`，等价能力见 ASYNC-FUNC-002/010 |
+| SensorData | `startSampleIndex` | MISC-FUNC-001 | DATA-FUNC-007（单调性） |
+| DeviceInfo | public 字段 `*ChannelCount/*SampleRate` | MISC-FUNC-003 | MISC-FUNC-003（spec 偏离） |
 
 > 未映射到用例的接口显式标"未覆盖"，待 README 定案后补齐。
 
@@ -205,7 +191,7 @@
 
 | 项 | 必填内容 |
 |----|----------|
-| SDK 版本 | `getVersion()` 实测值（当前 1.4.6） |
+| SDK 版本 | `getVersion()` 实测值（当前 `1.5.0+g14693da5`） |
 | Android / OS | 版本号 |
 | 宿主 BLE 适配器 | 芯片型号 + 系统 BLE 栈版本（不同厂商行为有差异，跨适配器结果不可混比） |
 | 设备 | 型号、固件版本、电量水平 |
@@ -219,6 +205,6 @@
 ## 缺陷归因与上报（§十一）
 
 - 报 bug 前自检：蓝牙开关、运行时权限、宿主 BLE 适配器、设备电量、bond 状态、SDK/Android 版本、`config.json` 的 identity/MAC。
-- 设备型号/能力优先排查：先查 `gForceMax.json` 与 `getDeviceInfo()` 实际值，再判断是否设备能力问题，避免把"设备不支持"误报"SDK 缺陷"。
+- 设备型号/能力优先排查：先查 `gForceMax-E.json` 与 `getDeviceInfo()` 实际值，再判断是否设备能力问题，避免把"设备不支持"误报"SDK 缺陷"。
 - 注意已知现象：`modelName` 可能上报 `gForceUltra`；GEST 与 EMG 1000Hz 存在算力冲突；BIN-FUNC-009 受问题 7101 影响。
 - 上报至少含：用例名、环境矩阵、断言输出、完整 logcat（`adb logcat -s System.out` 与 SDK 日志目录）、最小复现步骤。

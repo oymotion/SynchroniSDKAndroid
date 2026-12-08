@@ -12,7 +12,7 @@
 | identity（广播名后四位） | `6C6B` |
 | 类型归属 | OB 命名设备 / EEG 设备 |
 | 核心能力 | NTF_EEG（32 通道脑电）+ NTF_IMPEDANCE（32 通道电极接触检测） |
-| SDK 版本 | 1.4.6（Android AAR，`getVersion()` 实测） |
+| SDK 版本 | 1.5.0（Android AAR，`getVersion()` 实测 `1.5.0+g14693da5`） |
 | AAR 路径 | `app/libs/sensorcapi-release.aar` |
 
 > **已知现象**：设备固件上报的 `DeviceInfo.modelName` 为 `OB6000`（不带 C 后缀），而广播名与登记型号为 `OB6000C`。
@@ -86,7 +86,7 @@
 
 ## 环境与前置条件
 
-- SDK 为 Android AAR `app/libs/sensorcapi-release.aar`，`getVersion()` 实测 **1.4.6**；构建与真机测试见仓库根 `AGENTS.md` §五。
+- SDK 为 Android AAR `app/libs/sensorcapi-release.aar`，`getVersion()` 实测 **`1.5.0+g14693da5`**；构建与真机测试见仓库根 `AGENTS.md` §五。
 - BLE 使用 **Android 原生 BLE**：`SensorController.getInstance().registerBleBridge(context)` 完成桥接；无 dongle、无后端切换。
 - Android 设备/模拟器蓝牙开启并授予扫描、连接权限；位置服务按系统版本要求开启。
 - 待测设备上电、电量充足、在扫描范围内；广播名以 `OB6000C` 开头。
@@ -108,7 +108,7 @@
 | [07_电量日志调试.md](./07_电量日志调试.md) | `BATT-*` / `LOG-*` |
 | [08_人工硬件用例.md](./08_人工硬件用例.md) | `HW-MAN-*`：人工/仪器用例；`SYS-ROB-*`：系统级异常场景 |
 | [09_异步接口.md](./09_异步接口.md) | `ASYNC-*`：suspend 扩展与 CompletableFuture 变体 |
-| [10_底层接口与边界补充.md](./10_底层接口与边界补充.md) | `MISC-*`：SensorData/DeviceInfo/Invalid/不适用 Android 接口 |
+| [10_底层接口与边界补充.md](./10_底层接口与边界补充.md) | `MISC-*`：SensorData/DeviceInfo/Invalid 等底层接口 |
 
 ## 执行方式汇总
 
@@ -152,7 +152,7 @@
 | `@smoke` | 优先级 = P0 |
 | `@regression` | 全部用例 |
 | `@connection` | CTRL-* / DEV-SM-* / HW-MAN-001~003 |
-| `@data-parse` | DATA-* / BIN-* / MISC-006 |
+| `@data-parse` | DATA-* / BIN-* / MISC-001 |
 | `@param` | PARAM-* |
 | `@state` | DEV-SM-* |
 | `@semi-auto` / `@manual` | 对应 `可自动化` 字段 |
@@ -167,14 +167,14 @@
 | SensorController | `startScan(int)` / `stopScan()` / `scan(int)`（suspend） | CTRL-FUNC-003/004/006 | CTRL-BND-001、CTRL-ROB-001 |
 | SensorController | `setOnScanResultListener` | CTRL-FUNC-005 | CTRL-FUNC-006 |
 | SensorController | `setOnEnableChangedListener` | CTRL-FUNC-002 | CTRL-FUNC-001 |
-| SensorController | `setOnScanStateChangeListener` | CTRL-FUNC-014 | CTRL-FUNC-014（蓝牙关闭 errorMsg） |
+| SensorController | `setOnScanStateChangeListener` | CTRL-FUNC-012 | CTRL-FUNC-012（蓝牙关闭 errorMsg） |
 | SensorController | `requireSensor(BleDevice/String)` / `getSensor(String)` | CTRL-FUNC-007/008 | CTRL-FUNC-007（无效入参） |
 | SensorController | `getSensors()` / `getConnectedSensors()` | CTRL-FUNC-009 | — |
 | SensorController | `multiStartDataNotification` / `multiStopDataNotification` | MULTI-FUNC-001/002 | MULTI-FUNC-003、MULTI-FUNC-007 |
 | SensorController | `replayBinFile` / `pauseBinReplay` / `resumeBinReplay` / `stopBinReplay` | BIN-FUNC-004/006 | BIN-FUNC-007、BIN-ROB-002 |
 | SensorController | `multiReplayBinFile` | BIN-FUNC-010 | BIN-BND-002、BIN-ROB-002 |
 | SensorController | `parseBinToCsv` / `getBinFileInfo` | BIN-FUNC-002/008 | BIN-FUNC-003、BIN-BND-002 |
-| SensorController | `SensorController.terminate()`（静态） | CTRL-FUNC-013 | CTRL-FUNC-013（重复调用） |
+| SensorController | `SensorController.terminate()`（静态） | CTRL-FUNC-011 | CTRL-FUNC-011（重复调用） |
 | SensorProfile | `connect()` / `disconnect()`（suspend 扩展，返回 Boolean） | DEV-SM-001/004 | DEV-SM-002、DEV-SM-006 |
 | SensorProfile | `connectAsync()` / `disconnectAsync()`（CompletableFuture） | ASYNC-FUNC-002/003 | ASYNC-FUNC-010 |
 | SensorProfile | `init()`（suspend 扩展） | DATA-FUNC-001 | DATA-FUNC-002、DATA-BND-001/002 |
@@ -184,9 +184,8 @@
 | SensorProfile | `setAutoReconnect` / `isAutoReconnecting` | DEV-SM-008 | DEV-SM-009 |
 | SensorData | `getSampleRate()` / `getChannelCount()` / `getSampleCount()` | DATA-FUNC-006 | DATA-PERF-001（标称值校验） |
 | SensorData | `clone()` | DATA-FUNC-012 | — |
-| DeviceInfo | public 字段（`*ChannelCount` / `*SampleRate`） | MISC-FUNC-008 | MISC-FUNC-007 |
+| DeviceInfo | public 字段（`*ChannelCount` / `*SampleRate`） | MISC-FUNC-003 | MISC-FUNC-002 |
 | SensorController | `log(msg, level)` / `DEBUG_ENABLED` / `LOG_PATH` | LOG-FUNC-001/005 | LOG-FUNC-002 |
-| SensorController | `setOnScanResultListener` 注册状态查询 | CTRL-FUNC-005 | MISC-FUNC-001（Android 无查询接口，SKIP） |
 
 > 未映射到用例的接口显式标「未覆盖」，待 README 定案后补齐。
 
@@ -207,7 +206,7 @@
 
 | 项 | 必填内容 |
 |----|----------|
-| SDK 版本 | `getVersion()` 实测值（当前 1.4.6） |
+| SDK 版本 | `getVersion()` 实测值（当前 `1.5.0+g14693da5`） |
 | Android / OS | 版本号 |
 | BLE 适配器 | 手机型号 + 芯片厂（不同厂 BLE 栈行为有差异，跨适配器结果不可混比） |
 | 设备 | 型号、固件版本（`firmwareVersion`）、电量水平 |

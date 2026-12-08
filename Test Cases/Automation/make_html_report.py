@@ -2,8 +2,8 @@
 """把 Demo 自动化「导出报告」产出的 report_<Model>_<时间>.json 转成 HTML 报告。
 
 用法（在任意目录）：
-    python "Test Cases/Automation/make_html_report.py" reports/report_Cerelax-Pro_20261125_101500.json
-    python "Test Cases/Automation/make_html_report.py" reports/*.json --out reports
+    python "Test Cases/Automation/make_html_report.py" reports/report_Cerelax-Pro_20261125_101500.json --sdk 1.4.6
+    python "Test Cases/Automation/make_html_report.py" "reports/*.json" --sdk 1.5.0
 
 规则：
 - 自动 / 半自动 / 人工三类用例都进报告，并在「自动化」列标注；未执行（含待人工确认）记「待人工」。
@@ -11,7 +11,8 @@
 - 通过率 = 通过 / 已执行用例（通过 + 失败 + 跳过），待人工不计入分母。
 - 失败用例若在 known_issues.json 里登记了问题编号，报告显示「失败 · 问题 NNNN」并填入缺陷清单；
   「型号/用例ID」优先于全局「用例ID」，用于同一用例不同机型开不同单。
-- 每份 JSON 输出一份 report_<Model>.html，文件名不含时间戳，覆盖上一版。
+- 指定 --sdk 时默认输出到 reports/sdk<版本>/（与 sdk1.4.6 / sdk1.5.0 目录命名一致）；
+  也可用 --out 显式指定。每份 JSON 输出一份 report_<Model>.html，文件名不含时间戳，覆盖同版本上一版。
 """
 import argparse
 import html
@@ -233,7 +234,8 @@ def build(data, source, issues=None):
 def main():
     parser = argparse.ArgumentParser(description="Android 自动化 JSON 报告 → HTML")
     parser.add_argument("reports", nargs="+", help="report_*.json 路径")
-    parser.add_argument("--out", help="HTML 输出目录（默认与 JSON 同目录）")
+    parser.add_argument("--sdk", help="SDK 版本号（如 1.5.0）；指定后默认输出到 reports/sdk<版本>/")
+    parser.add_argument("--out", help="HTML 输出目录（优先于 --sdk；默认与 JSON 同目录）")
     parser.add_argument(
         "--issues",
         default=str(Path(__file__).resolve().parent / "known_issues.json"),
@@ -250,7 +252,13 @@ def main():
                 continue
             data = load(path)
             html_text = build(data, path, issues)
-            out_dir = Path(args.out) if args.out else path.parent
+            if args.out:
+                out_dir = Path(args.out)
+            elif args.sdk:
+                safe_sdk = re.sub(r"[^A-Za-z0-9._-]", "_", args.sdk.strip())
+                out_dir = Path(__file__).resolve().parent / "reports" / f"sdk{safe_sdk}"
+            else:
+                out_dir = path.parent
             out_dir.mkdir(parents=True, exist_ok=True)
             model = re.sub(r"[^A-Za-z0-9._-]", "_", data.get("deviceModel") or "unknown")
             out_path = out_dir / f"report_{model}.html"

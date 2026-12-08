@@ -28,7 +28,7 @@ import org.junit.runner.RunWith
  *     Android 为异步回调 `(List<SensorProfile>, ...) -> onMultiResult(Map<mac,bool>, Map<mac,err>)`，
  *     这里用 [multiStart]/[multiStop] 挂起包装，等待回调返回结果。
  *   - Python 用子进程 + SENSOR_SDK_BLE_BACKEND 切换 bumble/bleak 后端；Android 只有原生 BLE 后端，
- *     MULTI-FUNC-008 标 @Ignore（semi-auto，需人工切换 dongle，Android 不适用）。
+ *     MULTI-FUNC-008 为跨设备时间戳散布（原双后端对照用例已删除）。
  *   - 目标设备匹配走 TestConfig.DEVICES 清单（mac 精确 > 广播名后四位 identity），
  *     而非单一 TARGET_IDENTITY；缺设备用 Assume 跳过，不判失败。
  *   - Python startTimeStamp 为 uint32 ms；Android getStartTimeStamp()/getDelay() 返回 int，
@@ -321,16 +321,9 @@ class CerelaxMultiDeviceTest {
         }
     }
 
-    /** MULTI-FUNC-008：两后端各测对齐下发（semi-auto，Android 仅原生 BLE 后端，不适用）。 */
-    @Ignore("Android 无 bumble/bleak 多后端切换能力（对应 Python 子进程 SENSOR_SDK_BLE_BACKEND）")
+    /** MULTI-FUNC-008：跨设备 startTimeStamp 散布与 getDelay 符合预期。 */
     @Test
-    fun multiFunc008_twoBackends() = runBlocking<Unit> {
-        // 无操作：Android 侧无法切换到 bumble dongle 后端。
-    }
-
-    /** MULTI-FUNC-009：跨设备 startTimeStamp 散布与 getDelay 符合预期。 */
-    @Test
-    fun multiFunc009_timestampSpreadAndDelay() = runBlocking<Unit> {
+    fun multiFunc008_timestampSpreadAndDelay() = runBlocking<Unit> {
         val devices = scanAllTargets(2)
         assumeTrue("需 ≥2 台目标设备，实际 ${devices.size} 台", devices.size >= 2)
         val profiles = connectInitAll(devices.take(2))

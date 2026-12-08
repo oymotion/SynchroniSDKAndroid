@@ -37,8 +37,8 @@ private suspend fun waitReady(p: SensorProfile): Boolean {
 /**
  * 多轮扫描收集已登记设备（mac 去重），不足 [minCount] 时由 [requireDevices] 记 SKIP。
  *
- * 已登记设备来自 `automation/config.json` 的 devices 清单（如 Cerelax-Pro 8517、
- * gForceMax 9AA7、OB6000C 6C6B），匹配口径统一走 [TestConfig.matchesKnown]。
+ * 已登记设备来自 `automation/config.json` 的 devices 清单（如 Cerelax-Pro 9746、
+ * gForceMax-E 9A9B、OB6000C 6C6B），匹配口径统一走 [TestConfig.matchesKnown]。
  */
 private suspend fun TestContext.knownProfiles(minCount: Int): List<SensorProfile> {
     val byMac = LinkedHashMap<String, SensorProfile>()
@@ -248,12 +248,7 @@ val multiCases = listOf(
         check(resultOf(results, p2.device.mac) == true, "空闲 p2 应起流成功（results=$results）")
         "results=$results errors=$errors"
     },
-    manual("MULTI-FUNC-008", "两后端各测对齐下发", CHAPTER, Priority.P2,
-        steps = listOf(
-            "Android 不适用：SDK 固定使用系统原生 BLE，无 bumble/bleak 后端切换能力" +
-                "（对应 Python 子进程 SENSOR_SDK_BLE_BACKEND），Instrumentation 侧 @Ignore。",
-        )),
-    auto("MULTI-FUNC-009", "跨设备 startTimeStamp 散布与 getDelay 符合预期", CHAPTER,
+    auto("MULTI-FUNC-008", "跨设备 startTimeStamp 散布与 getDelay 符合预期", CHAPTER,
         Priority.P1, MULTI_TIMEOUT_MS) {
         val profiles = readyProfiles(2)
         requireStreamCapability(profiles)

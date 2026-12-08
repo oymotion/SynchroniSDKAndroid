@@ -265,8 +265,8 @@ class AutomationScreen(
         activeSpec = runCatching {
             val connected = controller.connectedSensors.firstOrNull()
             if (connected != null) {
-                // 优先按 MAC 反查已登记型号（gForceMax 固件会把 modelName 上报成 gForceUltra，
-                // OB6000C 上报 OB6000，直接用 modelName 会加载不到对应 spec）。
+                // 优先按 MAC 反查已登记型号（部分固件上报的 modelName 与登记型号不一致，
+                // 直接用 modelName 会加载不到对应 spec）。
                 val model = TestConfig.deviceByMac(connected.device.mac)?.model
                     ?: connected.deviceInfo?.modelName
                 if (!model.isNullOrBlank()) return@runCatching TestConfig.loadSpec(model)

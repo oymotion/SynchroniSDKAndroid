@@ -1,4 +1,4 @@
-# gForceMax Bin 录制/回放/解析用例（BIN-*）
+# gForceMax-E Bin 录制/回放/解析用例（BIN-*）
 
 > **Android 口径**：`SensorController` 提供
 > `getBinFileInfo(binPath): BinFileInfo?`、`parseBinToCsv(binPath, csvPath, onParam) `（回调式）、
@@ -43,7 +43,7 @@
 - **测试目的**：验证实时回放。
 - **流程与逻辑**：`replayBinFile(binPath, "REPLAY-GFM", true, 10000)`，注册 `setOnDataListener` 统计批数/样本数；记录从回放到收满数据的耗时，并与 bin 的 `durationSec` 比较。
 - **预期结果**：返回非空 `SensorProfile`；回放产生数据，`getDataType()` 覆盖 live 录制中的流（EMG/IMU/GEST/IMPEDANCE）；`getStartTimeStamp()` 非空/有效；耗时与录制时长同量级。
-- **有效性说明**：回放数据保真 + 节奏保真；精确批数可能因 bin 分组方式不同而差异，仅作参考。回放 MAC 键使用独立值（如 `"REPLAY-GFM"`），不复用已连接的 gForceMax MAC。
+- **有效性说明**：回放数据保真 + 节奏保真；精确批数可能因 bin 分组方式不同而差异，仅作参考。回放 MAC 键使用独立值（如 `"REPLAY-GFM"`），不复用已连接的 gForceMax-E MAC。
 - **可自动化**：auto
 - **人工介入**：无。
 - **测试结果**：待测试
@@ -214,12 +214,3 @@
 - **人工介入**：无
 - **测试结果**：已实现（Demo 自动化，待真机验证）
 
-### BIN-ROB-004 回放批次推入算法（离线算法一致性）
-- **优先级**：P2
-- **测试目的**：验证同一份 EEG 数据在 live 与离线回放两种路径下，算法结果一致。
-- **流程与逻辑**：回放含 EEG 的 bin → 将 EEG 批次推入 `SensorAlgo` → 取结果 → 与 live 同批次结果比对。
-- **预期结果**：离线回放结果与 live 一致（允许浮点误差）；STEP 序列单调；不崩溃。
-- **有效性说明**：预录 bin 不含 EEG 时记 SKIP；该用例验证算法输入链路而非设备能力。
-- **可自动化**：auto
-- **人工介入**：无
-- **测试结果**：已实现（Demo 自动化，待真机验证）

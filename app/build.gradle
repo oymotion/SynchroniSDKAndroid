@@ -62,7 +62,7 @@ android {
 
 // 同步默认配置与设备规格到 assets 生成目录。
 def automationSrcDir = "$rootDir/Test Cases/Automation"
-tasks.register("syncAutomationAssets", Copy) {
+tasks.register("syncAutomationAssets", Sync) {
     into layout.buildDirectory.dir("generated/automationAssets/automation")
     from("$automationSrcDir/config/config.json")
     from("$automationSrcDir/device_specs") { into "device_specs" }
@@ -74,7 +74,7 @@ tasks.matching { it.name == "preBuild" }.configureEach {
 
 // 设备能力探针闭环：跑设备端 ProbeDeviceTest -> adb pull 结果 -> 生成 device_specs/<model>.json
 // -> 幂等更新 config/config.json -> push 回设备。用法：
-//   .\gradlew.bat probeDevice -PprobeIdentity=850B
+//   .\gradlew.bat probeDevice -PprobeIdentity=9A9B
 //   .\gradlew.bat probeDevice -PprobeIndex=0 -PstreamSeconds=5
 def probeIdentity = project.findProperty("probeIdentity") ?: ""
 def probeIndex = project.findProperty("probeIndex") ?: ""
@@ -101,29 +101,46 @@ tasks.register("probeDevice") {
             throw new GradleException("未检测到已连接设备：请先 adb devices 确认设备在线")
         }
 
-        def runnerArgs = ["-Pandroid.testInstrumentationRunnerArguments.class=com.oymotion.sensorcapiktdemo.automation.probes.ProbeDeviceTest"]
+        // 手动安装 + am instrument：connectedDebugAndroidTest 结束时会卸载 App，
+        // 外部 files/automation/probes 随之被清空，导致后面的 adb pull 必然失败。
+        def appApk = new File(project.buildDir, "outputs/apk/debug/app-debug.apk")
+        def testApk = new File(project.buildDir, "outputs/apk/androidTest/debug/app-debug-androidTest.apk")
+        def testRunner = android.defaultConfig.applicationId + ".test/androidx.test.runner.AndroidJUnitRunner"
+        [appApk, testApk].each { apk ->
+            execOps.exec { exec ->
+                exec.commandLine adbPath, "install", "-r", "-t", apk.absolutePath
+            }
+        }
+
+        // 清掉设备端旧探针结果，避免本次失败时误用过期的 latest_probe.json。
+        execOps.exec { exec ->
+            exec.commandLine adbPath, "shell", "rm", "-rf", remoteAutomationDir + "/probes"
+        }
+
+        def instrumentCmd = [
+            adbPath, "shell", "am", "instrument", "-w",
+            "-e", "class", "com.oymotion.sensorcapiktdemo.automation.probes.ProbeDeviceTest",
+            "-e", "streamSeconds", probeStreamSeconds.toString(),
+        ]
         if (probeIdentity) {
-            runnerArgs.add("-Pandroid.testInstrumentationRunnerArguments.probeIdentity=" + probeIdentity)
+            instrumentCmd += ["-e", "probeIdentity", probeIdentity.toString()]
         }
         if (probeIndex) {
-            runnerArgs.add("-Pandroid.testInstrumentationRunnerArguments.probeIndex=" + probeIndex)
+            instrumentCmd += ["-e", "probeIndex", probeIndex.toString()]
         }
-        runnerArgs.add("-Pandroid.testInstrumentationRunnerArguments.streamSeconds=" + probeStreamSeconds)
-
-        def gradlewPath = new File(rootDir, isWindows() ? "gradlew.bat" : "gradlew").absolutePath
+        instrumentCmd << testRunner
         execOps.exec { exec ->
-            exec.workingDir rootDir
-            exec.commandLine([gradlewPath, ":app:connectedDebugAndroidTest", "--console=plain"] + runnerArgs)
+            exec.commandLine instrumentCmd
         }
 
+        probePullDir.deleteDir()
         probePullDir.mkdirs()
         execOps.exec { exec ->
-            exec.workingDir rootDir
             exec.commandLine adbPath, "pull", remoteAutomationDir + "/probes", probePullDir.absolutePath
         }
 
         def probeFile = new File(probePullDir, "probes/latest_probe.json")
-        if (!probeFile.isFile) {
+        if (!probeFile.isFile()) {
             throw new GradleException("未找到探针结果：" + probeFile.absolutePath)
         }
         def probeData = new groovy.json.JsonSlurper().parse(probeFile)
@@ -161,10 +178,6 @@ tasks.register("probeDevice") {
 
         logger.lifecycle("探针闭环完成。请复核 " + specFile.name + " 中的 TODO 项（如采样率档位、滤波开关）。")
     }
-}
-
-def isWindows() {
-    return System.getProperty("os.name").toLowerCase().contains("windows")
 }
 
 dependencies {

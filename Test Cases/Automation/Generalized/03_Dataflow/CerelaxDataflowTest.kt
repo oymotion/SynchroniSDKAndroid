@@ -31,7 +31,7 @@ import kotlin.math.abs
  * 型号差异适配（spec 驱动）：
  *   - 正向流覆盖走 [CerelaxSpec.supportedStreamKeys]（Cerelax = EEG/PPG/SpO2/IMU/ACC/GYRO/Imp 共 7 流），
  *     而非 gForceUltra 的 EMG/GEST；通道数硬断言来自 spec `channels`。
- *   - gForceUltra 专属用例（DATA-FUNC-011 EMG/GEST 互斥）在 Cerelax 无能力，标 @Ignore。
+ *   - DATA-FUNC-011 EMG/GEST 互斥按 spec 运行时判定，设备不支持则 SKIP。
  *
  * Android 与 Python 差异：
  *   - Python 子进程崩溃隔离（DATA-BND-*）-> Android 直接调用 + @Test(timeout=...)；native 崩溃即测试进程 fail。
@@ -357,7 +357,7 @@ class CerelaxDataflowTest {
                     // 各流的 channelIndex 是独立编号空间，必须按 (dataType, channel) 分组再判单调
                     val last = lastByChannel.getOrPut(d.dataType to ch) { AtomicLong(-1) }
                     for (i in 0 until d.sampleCount) {
-                        // 末批/不足包可能是无效填充样本（gForceMax 实测 sc=10、奇通道 isDataValid=false 且 sampleIndex=0），
+                        // 末批/不足包可能是无效填充样本（实测存在 sc=10、奇通道 isDataValid=false 且 sampleIndex=0 的情况），
                         // 无效样本没有有意义的时间序，不参与一致性与单调性断言。
                         if (!d.isDataValid(ch, i)) continue
                         val s = d.getChannelSample(ch, i)
@@ -498,10 +498,27 @@ class CerelaxDataflowTest {
         p.disconnect()
     }
 
-    /** DATA-FUNC-011：gForceUltra 传统 EMG 设备 NTF_GEST 与 NTF_EMG 互斥 —— Cerelax 无 EMG/GEST，跳过。 */
-    @Ignore("gForceUltra 传统 EMG 设备专属；Cerelax spec 不支持 EMG/GEST，无对应能力")
-    @Test
-    fun dataFunc011_gestEmgMutualExclusion() = Unit
+    /** DATA-FUNC-011：EMG 与 GEST 互斥（设备同时支持两者才验证，否则 SKIP）。 */
+    @Test(timeout = 300000)
+    fun dataFunc011_gestEmgMutualExclusion() = runBlocking<Unit> {
+        val spec = TestConfig.targetSpec()
+        assumeTrue(
+            "设备不支持 EMG+GEST，跳过互斥验证",
+            spec.supports("NTF_EMG") && spec.supports("NTF_GEST")
+        )
+        val device = requireTarget()
+        val p = connectReady(device)
+        try {
+            // 关 GEST 后设置 EMG 采样率，两者互不破坏
+            val off = p.setParam("NTF_GEST", "OFF")
+            assertTrue("关闭 GEST 应成功，实际=$off", off == "OK")
+            val rate = p.setParam("EMG_SAMPLE_RATE", "1000")
+            assertTrue("设置 EMG 采样率应成功，实际=$rate", rate == "OK")
+        } finally {
+            runCatching { p.stopDataNotification() }
+            runCatching { p.disconnect() }
+        }
+    }
 
     /** DATA-FUNC-012：SensorData.clone 深拷贝（Android 不可变，验证独立对象 + 内容一致）。 */
     @Test
@@ -828,8 +845,67 @@ class CerelaxDataflowTest {
         p.disconnect()
     }
 
-    /** DATA-FUNC-015：EEG 数据真实性（样本非全零、幅值合理）—— 需人工佩戴头环，semi-auto。 */
-    @Ignore("需人工佩戴头环，semi-auto；非全零/幅值合理性依赖真实脑电信号，仪器环境无法可靠触发")
-    @Test
-    fun dataFunc015_eegDataAuthenticity() = Unit
+    /** DATA-FUNC-015：EEG 数据真实性（样本非全零、方差非零、多通道波形不恒等）—— 需佩戴头环，semi-auto。 */
+    @Test(timeout = 300000)
+    fun dataFunc015_eegDataAuthenticity() = runBlocking<Unit> {
+        assumeTrue("spec 不支持 NTF_EEG，跳过", TestConfig.targetSpec().supports("NTF_EEG"))
+
+        val device = requireTarget()
+        val p = connectReady(device)
+        assertTrue("init 失败", init(p))
+
+        val onRet = try {
+            p.setParam(CerelaxSpec.paramKey("NTF_EEG"), "ON")
+        } catch (e: Exception) {
+            "Error: ${e.message}"
+        }
+        assertTrue("NTF_EEG=ON 被拒绝（$onRet）", !onRet.startsWith("Error"))
+
+        val type = CerelaxSpec.dataTypesForKey("NTF_EEG").firstOrNull() ?: DataType.NTF_EEG
+        val samples = ConcurrentHashMap<Int, MutableList<Float>>()
+        p.setOnDataListener { _, dataList ->
+            for (d in dataList) {
+                if (d.dataType != type) continue
+                for (ch in 0 until d.channelCount) {
+                    val bucket = samples.getOrPut(ch) { CopyOnWriteArrayList() }
+                    for (i in 0 until d.sampleCount) {
+                        if (!d.isLost(ch, i)) bucket.add(d.getData(ch, i))
+                    }
+                }
+            }
+        }
+
+        assertTrue("startDataNotification 失败", p.startDataNotification())
+        // 等待首批数据（超时保护），再采集 10s 留足观察方差的时间
+        val deadline = System.currentTimeMillis() + TestConfig.DATA_TIMEOUT_SEC * 1000L
+        while (System.currentTimeMillis() < deadline && samples.isEmpty()) {
+            Thread.sleep(200)
+        }
+        Thread.sleep(10_000)
+        p.stopDataNotification()
+        p.disconnect()
+
+        assertTrue("未收到 NTF_EEG 样本", samples.isNotEmpty())
+
+        val nonzero = samples.filterValues { vs -> vs.any { it != 0f } }
+        assertTrue("所有 EEG 通道样本均为 0（未佩戴或接触不良），通道=${samples.keys}", nonzero.isNotEmpty())
+
+        val varying = nonzero.filterValues { vs ->
+            val mean = vs.map { it.toDouble() }.average()
+            vs.any { it.toDouble() != mean }
+        }
+        assertTrue("EEG 样本恒定（方差为 0），疑似假流", varying.isNotEmpty())
+
+        if (nonzero.size >= 2) {
+            val values = nonzero.values.toList()
+            assertTrue("多通道 EEG 波形恒等，疑似通道复制", values.first() != values.last())
+        }
+
+        val stats = nonzero.entries.joinToString(" ") { (ch, vs) ->
+            val mean = vs.map { it.toDouble() }.average()
+            val rms = kotlin.math.sqrt(vs.map { val x = it.toDouble() - mean; x * x }.average())
+            "ch$ch n=${vs.size} avg=${"%.2f".format(mean)} rms=${"%.2f".format(rms)}"
+        }
+        CerelaxTestSupport.log("EEG 真实性判定通过：non-zero=${nonzero.size}/${samples.size} | $stats")
+    }
 }

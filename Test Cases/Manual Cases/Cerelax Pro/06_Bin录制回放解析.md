@@ -98,13 +98,13 @@
 - **有效性说明**：多设备/多段 bin 的同步回放能力。
 - **可自动化**：auto
 - **人工介入**：无（首次需运行 `BIN-FUNC-010-REC` 录制配对 bin，并把路径回填 `multiBinPaths`）
-- **测试结果**：已实现，默认关闭（真机复现 SDK JNI 崩溃：`nativeMultiReplayBinFile` 使用失效 jstring 局部引用 → SIGABRT 杀进程；修复后可改 `config.json` 的 `multiReplayEnabled=true` 验证）
+- **测试结果**：已实现，默认启用（SDK 1.5.0 已修复下述 JNI 崩溃，待真机复测确认；如需临时规避可设 `multiReplayEnabled=false`）
 
 > **Android 已知问题（2026-11-23 真机复现，SDK JNI bug）**：`multiReplayBinFile` 传入 2 个 bin + 2 个 MAC 时必现进程被杀。
 > logcat 关键信息：
 > `JNI DETECTED ERROR IN APPLICATION: JNI ERROR (app bug): jstring is an invalid local reference ... from long[] SensorController.nativeMultiReplayBinFile(long, String[], String[], int, int)`，
 > 随后 `Fatal signal 6 (SIGABRT)`。属 JNI 局部引用被提前释放后继续使用（与用例环境无关；已先断开同 MAC 连接态 profile 仍复现）。
-> Demo 自动化默认关闭该能力（`multiReplayEnabled=false`）记 SKIP；修复前若需保留覆盖，只能把该用例放到独立进程执行。修复后改外部 `config.json` 打开开关验证。
+> 该问题已在 SDK 1.5.0 修复（缺陷单已确认），自动化默认启用多文件回放（`multiReplayEnabled=true`）；如需临时规避可设 `false` 记 SKIP。
 
 ### BIN-BND-001 默认不导出：临时文件短暂存在后删除
 - **优先级**：P1
@@ -144,7 +144,7 @@
 - **有效性说明**：多文件回放的组控制语义。
 - **可自动化**：auto
 - **人工介入**：无
-- **测试结果**：已实现（默认关闭：同 BIN-FUNC-010，`multiReplayEnabled=false` 时记 SKIP）
+- **测试结果**：已实现（默认启用：同 BIN-FUNC-010，如需规避可设 `multiReplayEnabled=false` 记 SKIP）
 
 ### BIN-ROB-003 回放控制重复调用幂等
 - **优先级**：P1
@@ -206,12 +206,3 @@
 - **人工介入**：无
 - **测试结果**：待测试
 
-### BIN-ROB-004 回放批次推送算法
-- **优先级**：P2
-- **测试目的**：验证离线场景。
-- **流程与逻辑**：用 `replayBinFile` 回放含 EEG/PPG 的 bin，把 `onData` 批次推入算法。
-- **预期结果**：结果行与实时流结构一致；`STEP` 单调递增。
-- **有效性说明**：算法不依赖实时链路特性。
-- **可自动化**：auto（需预录 bin）
-- **人工介入**：无
-- **测试结果**：已实现（Demo 自动化，待真机验证）

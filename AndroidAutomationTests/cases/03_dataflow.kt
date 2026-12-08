@@ -1,4 +1,4 @@
-﻿package com.oymotion.sensorcapiktdemo.automation
+package com.oymotion.sensorcapiktdemo.automation
 
 import com.oymotion.sensor.capi.*
 import com.oymotion.sensorcapiktdemo.TestConfig
@@ -93,7 +93,7 @@ private suspend fun enablePrimaryStream(p: SensorProfile) {
 /**
  * 采集指定流的样本值，按通道返回窗口内全部数值。
  * SpO2 在 README 中定义为数据流（`NTF_SPO2 = SpO2 percentage`），不走算法。
- * 供 DATA-FUNC-018（自动）与 DATA-FUNC-023（半自动）复用。
+ * 供 DATA-FUNC-017（自动）与 DATA-FUNC-018（半自动）复用。
  */
 private suspend fun TestContext.collectStreamValues(
     streamKey: String,
@@ -133,40 +133,71 @@ private suspend fun TestContext.collectStreamValues(
 }
 
 /**
- * SpO2 判定：开头连续的 0 是「未就绪」预热值（实测 Cerelax 约 7s），跳过后再校验；
- * 预热后要求有效样本 ≥5 且 ≥80% 落在 70~100（README: NTF_SPO2 = SpO2 percentage）。
+ * SpO2 判定：`0` 为预热未就绪值（实测约 7s），`-1` 为无有效读数（未佩戴/无皮肤接触时全程 -1），
+ * 两者都不是百分比，直接剔除后再校验；有效样本为 0 时按「环境不具备」显式 SKIP。
+ * 有效样本要求 ≥5 且 ≥80% 落在 70~100（README: NTF_SPO2 = SpO2 percentage）。
  * 其余通道只统计不判定（语义未定义）。
  */
 private fun TestContext.checkSpo2(byChannel: Map<Int, List<Double>>): String {
     val ch0 = byChannel[0].orEmpty()
     check(ch0.isNotEmpty(), "未收到 NTF_SPO2 ch0 样本")
-    val firstValid = ch0.indexOfFirst { it != 0.0 }
-    check(firstValid >= 0, "SpO2 始终为 0（未就绪），共 ${ch0.size} 个样本")
-    val valid = ch0.drop(firstValid)
-    check(valid.size >= 5, "预热后有效 SpO2 样本不足（warmup=$firstValid，有效=${valid.size}）")
+    val warmup = ch0.count { it == 0.0 }
+    val noReading = ch0.count { it == -1.0 }
+    val valid = ch0.filter { it != 0.0 && it != -1.0 }
+    if (valid.isEmpty()) {
+        skip(
+            "SpO2 无有效读数（样本=${ch0.size}，预热0=$warmup，-1=$noReading）：" +
+                "疑似未佩戴/无皮肤接触，需真实佩戴后复测（真实读数验证见 DATA-FUNC-018）",
+        )
+    }
+    check(
+        valid.size >= 5,
+        "有效 SpO2 样本不足（总=${ch0.size}，预热0=$warmup，-1=$noReading，有效=${valid.size}）",
+    )
     val inRange = valid.count { it in 70.0..100.0 }
     check(
         inRange >= valid.size * 0.8,
-        "预热后 SpO2 应主要落在 70~100%（README: percentage）：" +
+        "有效 SpO2 应主要落在 70~100%（README: percentage）：" +
             "in-range=$inRange/${valid.size} min=${valid.minOrNull()} max=${valid.maxOrNull()}",
     )
     val extra = byChannel.filterKeys { it != 0 }.entries.joinToString(" ") { (ch, vs) ->
-        val nz = vs.dropWhile { it == 0.0 }
+        val nz = vs.filter { it != 0.0 && it != -1.0 }
         if (nz.isEmpty()) "ch$ch=n/a" else "ch$ch avg=${"%.1f".format(nz.average())}"
     }
-    return "warmup=$firstValid ch0 avg=${"%.1f".format(valid.average())}% " +
+    return "warmup0=$warmup noReading(-1)=$noReading ch0 avg=${"%.1f".format(valid.average())}% " +
         "min=${valid.minOrNull()} max=${valid.maxOrNull()} in-range=$inRange/${valid.size}" +
         if (extra.isEmpty()) "" else " | $extra"
 }
 
 /**
- * 放松指数（SensorAlgo `RELAX`）不是所有设备都有：spec 未声明 `relax=true` 的型号
- * 只输出 `RELAX=-1`（OB6000C 实测 60s 恒为 -1），算法结果类用例不适用，记 SKIP。
+ * EEG 真实性判定（semi-auto，佩戴头环后）：样本非全零、方差非零、多通道波形不恒等，
+ * 排除「收到数据但内容为空/恒定/通道复制」的假流。幅值具体 uV 上限以设备规格为准，
+ * 这里不做硬编码，只做可静态判定的三类失效检查。
  */
-private fun TestContext.requireRelax() {
-    if (!TestConfig.targetSpec().relax) {
-        skip("当前设备未提供放松指数（spec.relax=false），算法结果用例不适用")
+private fun TestContext.checkEegAuthenticity(byChannel: Map<Int, List<Double>>): String {
+    check(byChannel.isNotEmpty(), "未收到 NTF_EEG 样本")
+    val nonzero = byChannel.filterValues { vs -> vs.any { it != 0.0 } }
+    check(nonzero.isNotEmpty(), "所有 EEG 通道样本均为 0（未佩戴或电极接触不良），通道=${byChannel.keys}")
+
+    val varying = nonzero.filterValues { vs ->
+        val mean = vs.average()
+        vs.any { it != mean }
     }
+    check(varying.isNotEmpty(), "EEG 样本恒定（方差为 0），疑似假流")
+
+    if (nonzero.size >= 2) {
+        check(
+            nonzero.values.first() != nonzero.values.last(),
+            "多通道 EEG 波形恒等，疑似通道复制",
+        )
+    }
+
+    val stats = nonzero.entries.joinToString(" ") { (ch, vs) ->
+        val mean = vs.average()
+        val rms = kotlin.math.sqrt(vs.map { (it - mean) * (it - mean) }.average())
+        "ch$ch avg=${"%.2f".format(mean)} rms=${"%.2f".format(rms)}"
+    }
+    return "non-zero channels=${nonzero.size}/${byChannel.size} | $stats"
 }
 
 /**
@@ -553,7 +584,7 @@ val dataflowCases = listOf(
                 for (ch in 0 until d.channelCount) {
                     val last = lastByKey.getOrPut(d.dataType.toLong() * 1000 + ch) { AtomicLong(-1) }
                     for (i in 0 until d.sampleCount) {
-                        // 末批/不足包可能是无效填充样本（gForceMax 实测 sc=10、奇通道 isDataValid=false 且 sampleIndex=0），
+                        // 末批/不足包可能是无效填充样本（实测存在 sc=10、奇通道 isDataValid=false 且 sampleIndex=0 的情况），
                         // 无效样本没有有意义的时间序，不参与一致性与单调性断言。
                         if (!d.isDataValid(ch, i)) continue
                         val s = d.getChannelSample(ch, i) ?: continue
@@ -779,230 +810,14 @@ val dataflowCases = listOf(
         "首个非空批次字段一致（type=${DataType.nameOf(d.dataType)} cc=${d.channelCount} sc=${d.sampleCount}）"
     },
 
-    // ---- SensorAlgo：算法主路径 --------------------------------------------------------
-    auto("DATA-FUNC-017", "推送 EEG 批次后得到合法结果行", CHAPTER, Priority.P0, 120_000,
-        requires = setOf("NTF_EEG")) {
-        requireRelax()
-        // 算法有约 5s（≈24 步）预热期，预热中 RELAX 返回 -1；
-        // 因此不能只推一批就取结果，需连续推送约 10s 后取最新结果行。
-        val p = connected()
-        val onRet = try {
-            p.setParam("NTF_EEG", "ON")
-        } catch (e: Exception) {
-            "Error: ${e.message}"
-        }
-        check(!algoError(onRet), "NTF_EEG=ON 被拒绝（$onRet）")
-
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            val queue = ConcurrentLinkedQueue<SensorData>()
-            p.setOnDataListener { _, list ->
-                list.filter { it.dataType == DataType.NTF_EEG }.forEach { queue.offer(it.clone()) }
-            }
-            check(p.startDataNotification(), "startDataNotification 失败")
-
-            var pushed = 0
-            var rateSet = false
-            var result = ""
-            val startedAt = System.currentTimeMillis()
-            try {
-                while (System.currentTimeMillis() - startedAt < 10_000) {
-                    val batch = ArrayList<SensorData>()
-                    while (true) {
-                        batch += queue.poll() ?: break
-                    }
-                    if (batch.isNotEmpty()) {
-                        if (!rateSet) {
-                            algo.syncEegSampleRate(batch)
-                            rateSet = true
-                        }
-                        if (algo.safePush(batch.toTypedArray())) pushed++
-                    }
-                    val r = algo.safeResult("EEG")
-                    if (!algoError(r)) result = r
-                    delay(200)
-                }
-            } finally {
-                runCatching { p.stopDataNotification() }
-            }
-
-            check(pushed > 0, "10s 内未成功推送 EEG 批次")
-            check(result.isNotEmpty(), "getResult(EEG) 未返回结果")
-            val rows = algoRows(result)
-            check(rows.isNotEmpty(), "getResult(EEG) 未返回数据行: $result")
-            val header = algoHeader(result)
-            val row = rows.last()
-            check(
-                row.size >= 6,
-                "EEG 结果行应为 6 字段 STEP|TIMESTAMP|VALID|RELAX|CONCENTRATE|POSITION，实际=${row.size}: $row",
-            )
-            val relax = algoField(row, header, "RELAX", 3)?.toFloatOrNull()
-            val concentrate = algoField(row, header, "CONCENTRATE", 4)?.toFloatOrNull()
-            check(relax != null && relax in 0f..100f, "RELAX 应在 0~100，实际=$relax（row=$row）")
-            check(
-                concentrate != null && concentrate in 0f..100f,
-                "CONCENTRATE 应在 0~100，实际=$concentrate（row=$row）",
-            )
-            "step=${algoStep(result)} relax=$relax concentrate=$concentrate fields=${row.size} pushed=$pushed"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("DATA-FUNC-018", "SpO2 数据流输出血氧百分比（心率待算法侧确认）", CHAPTER, Priority.P0, 120_000,
+    auto("DATA-FUNC-017", "SpO2 数据流输出血氧百分比", CHAPTER, Priority.P0, 120_000,
         requires = setOf("NTF_SPO2")) {
-        // README: NTF_SPO2 = SpO2 percentage（数据流）；无 HR DataType，算法未文档化，
-        // 心率数据源待算法/native 侧确认后再补断言。NTF_SPO2 为 1Hz，30s 窗口留足预热后样本。
+        // README: NTF_SPO2 = SpO2 percentage（数据流）；无 HR DataType，心率不在公共 SDK
+        // 数据流定义内，当前不校验。NTF_SPO2 为 1Hz，30s 窗口留足预热后样本。
         checkSpo2(collectStreamValues("NTF_SPO2", 30))
     },
-    auto("DATA-FUNC-019", "getResult(NO_HEADER) 返回无表头裸数据行", CHAPTER, Priority.P2, 120_000,
-        requires = setOf("NTF_EEG")) {
-        requireRelax()
-        val samples = collectAlgoBatches("NTF_EEG", 4_000, 4_000)
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            algo.syncEegSampleRate(samples)
-            // 两次取结果各推送一批新数据，避免“上一次取结果已消费数据导致本次为空”
-            check(algo.safePush(samples.toTypedArray()), "pushSamples(EEG) 返回 false")
-            val noHeader = algo.safeResult("NO_HEADER")
-            check(algo.safePush(samples.toTypedArray()), "pushSamples(EEG) 返回 false")
-            val withHeader = algo.safeResult("EEG")
-            check(!algoError(withHeader), "getResult(EEG) 报错: $withHeader")
-            check(!algoError(noHeader), "getResult(NO_HEADER) 报错: $noHeader")
-
-            val expected = algoRows(withHeader).lastOrNull()
-                ?: throw AssertionError("EEG 结果应含数据行: $withHeader")
-            val bare = algoRows(noHeader)
-            check(bare.isNotEmpty(), "NO_HEADER 应返回裸数据行: $noHeader")
-            check(algoHeader(noHeader) == null, "NO_HEADER 不应含字段名表头: $noHeader")
-            check(
-                bare.last().size == expected.size,
-                "NO_HEADER 字段数应与 EEG 数据行一致（${expected.size} vs ${bare.last().size}）",
-            )
-            "fields=${expected.size}"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("DATA-FUNC-020", "STEP 递增语义（有新数据才递增）", CHAPTER, Priority.P1, 180_000,
-        requires = setOf("NTF_EEG")) {
-        requireRelax()
-        val samples = collectAlgoBatches("NTF_EEG", 4_000, 4_000)
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            algo.syncEegSampleRate(samples)
-            check(algo.safePush(samples.toTypedArray()), "首次 pushSamples 返回 false")
-            val first = algoStep(algo.safeResult("EEG"))
-            val repeat = algoStep(algo.safeResult("EEG"))
-            check(repeat == first, "无新数据时 STEP 应保持不变（first=$first repeat=$repeat）")
-
-            check(algo.safePush(samples.toTypedArray()), "第二次 pushSamples 返回 false")
-            val next = algoStep(algo.safeResult("EEG"))
-            check(next > first, "有新数据时 STEP 应递增（first=$first next=$next）")
-            "step $first -> $next"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("DATA-FUNC-021", "reset 后重新产出结果", CHAPTER, Priority.P1, 180_000,
-        requires = setOf("NTF_EEG")) {
-        requireRelax()
-        val samples = collectAlgoBatches("NTF_EEG", 4_000, 4_000)
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            algo.syncEegSampleRate(samples)
-            check(algo.safePush(samples.toTypedArray()), "首次 pushSamples 返回 false")
-            val before = algoStep(algo.safeResult("EEG"))
-
-            algo.reset()
-            val afterReset = algo.safeResult("EEG")
-            log("reset 后未推送数据时 getResult(EEG)=${afterReset.trim().take(80)}")
-
-            check(algo.safePush(samples.toTypedArray()), "reset 后 pushSamples 返回 false")
-            val result = algo.safeResult("EEG")
-            check(!algoError(result), "reset 后 getResult(EEG) 报错: $result")
-            val after = algoStep(result)
-            check(after <= before, "reset 后 STEP 应从初始值重新开始（before=$before after=$after）")
-            "before=$before after=$after"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("DATA-FUNC-022", "真实 EEG 流持续输出放松度（60s）", CHAPTER, Priority.P0, 180_000,
-        requires = setOf("NTF_EEG")) {
-        requireRelax()
-        val p = connected()
-        val onRet = try {
-            p.setParam("NTF_EEG", "ON")
-        } catch (e: Exception) {
-            "Error: ${e.message}"
-        }
-        check(!algoError(onRet), "NTF_EEG=ON 被拒绝（$onRet）")
-
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            val queue = ConcurrentLinkedQueue<SensorData>()
-            p.setOnDataListener { _, list ->
-                list.filter { it.dataType == DataType.NTF_EEG }.forEach { queue.offer(it.clone()) }
-            }
-            check(p.startDataNotification(), "startDataNotification 失败")
-
-            val steps = LinkedHashSet<Int>()
-            val relaxValues = ArrayList<Float>()
-            var pushedBatches = 0
-            var rejectedBatches = 0
-            var rateSet = false
-            val startedAt = System.currentTimeMillis()
-            try {
-                while (System.currentTimeMillis() - startedAt < 60_000) {
-                    val batch = ArrayList<SensorData>()
-                    while (true) {
-                        batch += queue.poll() ?: break
-                    }
-                    if (batch.isNotEmpty()) {
-                        if (!rateSet) {
-                            algo.syncEegSampleRate(batch)
-                            rateSet = true
-                        }
-                        if (algo.safePush(batch.toTypedArray())) pushedBatches++ else rejectedBatches++
-                    }
-                    val result = algo.safeResult("EEG")
-                    if (!algoError(result)) {
-                        val rows = algoRows(result)
-                        rows.forEach { row -> row[0].toIntOrNull()?.let { steps.add(it) } }
-                        algoField(rows.lastOrNull().orEmpty(), algoHeader(result), "RELAX", 3)
-                            ?.toFloatOrNull()?.let { relaxValues.add(it) }
-                    }
-                    delay(200)
-                }
-            } finally {
-                runCatching { p.stopDataNotification() }
-            }
-
-            check(pushedBatches > 0, "60s 内未成功推送 EEG 批次（拒绝 $rejectedBatches 批）")
-            check(steps.isNotEmpty(), "60s 内算法未产出任何结果行")
-            check(relaxValues.isNotEmpty(), "算法结果未包含 RELAX 字段")
-            // 算法有约 5s（≈24 步）预热期，预热中 RELAX 返回 -1（未就绪），不算异常值；
-            // 只要预热后出现过有效数值，就要求其后的有效值稳定在 0~100。
-            val firstValid = relaxValues.indexOfFirst { it in 0f..100f }
-            check(
-                firstValid >= 0,
-                "60s 内 RELAX 始终为 -1（算法未就绪），未产出有效值：${relaxValues.take(5)}",
-            )
-            val afterWarmup = relaxValues.drop(firstValid)
-            val outOfRange = afterWarmup.filter { it !in 0f..100f }
-            check(outOfRange.isEmpty(), "预热后 RELAX 应稳定在 0~100，异常值=${outOfRange.take(5)}")
-            "steps=${steps.size} warmup=$firstValid relax=${afterWarmup.minOrNull()}~${afterWarmup.maxOrNull()} " +
-                "pushed=$pushedBatches rejected=$rejectedBatches"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    semi("DATA-FUNC-023", "真实 SpO2 流输出血氧百分比（需静止佩戴；心率待确认）", CHAPTER, Priority.P1,
+    // ---- SensorAlgo 算法用例（1.5.0 起公共 SDK 移除该模块）已删除 ---------------------------
+    semi("DATA-FUNC-018", "真实 SpO2 流输出血氧百分比（需静止佩戴）", CHAPTER, Priority.P1,
         steps = listOf(
             "将待测设备佩戴/贴合到指定部位（指端或额部），保持静止，避免大幅运动。",
             "如条件允许，用参考血氧仪同时记录读数，便于人工比对偏差。",
@@ -1105,38 +920,6 @@ val dataflowCases = listOf(
         }
         "nominal=$nominal deviceInfo=$infoRate"
     },
-    auto("DATA-PERF-004", "单批推送与取结果平均耗时 <100ms", CHAPTER, Priority.P2, 120_000,
-        requires = setOf("NTF_EEG")) {
-        val samples = collectAlgoBatches("NTF_EEG", 1_000, 1_000)
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            algo.syncEegSampleRate(samples)
-            val batch = samples.toTypedArray()
-            val rounds = 1_000
-            var pushTotalNs = 0L
-            var getTotalNs = 0L
-            var pushOk = 0
-            var getOk = 0
-            repeat(rounds) {
-                val t0 = System.nanoTime()
-                if (algo.safePush(batch)) pushOk++
-                val t1 = System.nanoTime()
-                if (!algoError(algo.safeResult("EEG"))) getOk++
-                val t2 = System.nanoTime()
-                pushTotalNs += t1 - t0
-                getTotalNs += t2 - t1
-            }
-            check(pushOk > 0, "$rounds 次 pushSamples 全部失败")
-            val pushAvgMs = pushTotalNs / 1e6 / rounds
-            val getAvgMs = getTotalNs / 1e6 / rounds
-            check(pushAvgMs < 100.0, "单批 pushSamples 平均耗时应 <100ms，实际=${"%.2f".format(pushAvgMs)}ms")
-            check(getAvgMs < 100.0, "getResult 平均耗时应 <100ms，实际=${"%.2f".format(getAvgMs)}ms")
-            "push=${"%.2f".format(pushAvgMs)}ms get=${"%.2f".format(getAvgMs)}ms pushOk=$pushOk getOk=$getOk"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
 
     // ---- DATA-ROB：健壮性 / 幂等 ------------------------------------------------------
     auto("DATA-ROB-001", "重复 init 幂等", CHAPTER, Priority.P1) {
@@ -1176,76 +959,6 @@ val dataflowCases = listOf(
         check(!p.isDataTransfering(), "停流后 isDataTransfering 应为 false")
         "start/stop idempotent"
     },
-    auto("DATA-ROB-003", "无数据时取结果为初始态，不伪造结果", CHAPTER, Priority.P1, 60_000) {
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            var initialStep: Int? = null
-            val details = mutableListOf<String>()
-            repeat(3) {
-                for (type in listOf("EEG", "PPG")) {
-                    val result = algo.safeResult(type)
-                    check(!algoError(result), "无数据时 getResult($type) 不应报错: $result")
-                    val step = algoRows(result).lastOrNull()?.firstOrNull()?.toIntOrNull()
-                    if (initialStep == null) initialStep = step
-                    check(
-                        step == initialStep,
-                        "无数据时 STEP 应保持初始值 $initialStep，实际=$step（$type）",
-                    )
-                    details += "$type step=$step rows=${algoRows(result).size}"
-                }
-            }
-            details.joinToString("; ")
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("DATA-ROB-004", "EEG/PPG 双线程并发推送不崩溃", CHAPTER, Priority.P2, 180_000,
-        requires = setOf("NTF_EEG", "NTF_PPG")) {
-        val p = connected()
-        val eeg = collectAlgoBatches("NTF_EEG", 2_000, 2_000, profile = p)
-        val ppg = collectAlgoBatches("NTF_PPG", 200, 8_000, profile = p)
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            algo.syncEegSampleRate(eeg)
-            val errors = ConcurrentLinkedQueue<String>()
-            val resultLines = AtomicInteger(0)
-            val deadline = System.currentTimeMillis() + 5_000
-            coroutineScope {
-                launch(Dispatchers.Default) {
-                    while (System.currentTimeMillis() < deadline) {
-                        if (!algo.safePush(eeg.toTypedArray())) errors.offer("push(EEG) 返回 false")
-                        delay(20)
-                    }
-                }
-                launch(Dispatchers.Default) {
-                    while (System.currentTimeMillis() < deadline) {
-                        if (!algo.safePush(ppg.toTypedArray())) errors.offer("push(PPG) 返回 false")
-                        delay(20)
-                    }
-                }
-                launch(Dispatchers.Default) {
-                    while (System.currentTimeMillis() < deadline) {
-                        for (type in listOf("EEG", "PPG")) {
-                            val result = algo.safeResult(type)
-                            if (algoError(result)) {
-                                errors.offer("getResult($type): ${result.trim().take(60)}")
-                            } else {
-                                resultLines.addAndGet(algoRows(result).size)
-                            }
-                        }
-                        delay(50)
-                    }
-                }
-            }
-            check(errors.isEmpty(), "并发推送/取结果出现异常: ${errors.take(5)}")
-            check(resultLines.get() > 0, "并发期间未产出可解析的结果行")
-            "resultLines=${resultLines.get()}"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
 
     // ---- SDK 未实现 / 需人工，Instrumentation 侧 @Ignore --------------------------------
     auto("DATA-FUNC-014", "IMU/PPG 采样率变更后实际 data rate 随之变化", CHAPTER, Priority.P1,
@@ -1284,12 +997,15 @@ val dataflowCases = listOf(
         }
         details.joinToString(" ")
     },
-    manual("DATA-FUNC-015", "EEG 数据真实性（需佩戴头环）", CHAPTER, Priority.P2,
+    semi("DATA-FUNC-015", "EEG 数据真实性（需佩戴头环）", CHAPTER, Priority.P1,
         steps = listOf(
-            "Android 不适用：需人工佩戴头环的 semi-auto 用例，EEG 非全零/幅值合理性依赖真实脑电信号，" +
-                "仪器环境无法可靠触发（Instrumentation 侧 @Ignore）。",
-            "人工步骤：佩戴头环 → 运行起流 → 检查样本非全零且幅值在合理范围。",
-        )),
+            "将头环正确佩戴，确认电极接触良好。",
+            "点「我已执行，继续」后程序采集 NTF_EEG 流约 30s，校验样本非全零、方差非零、多通道波形不恒等。",
+        ),
+        timeoutMs = 240_000, requires = setOf("NTF_EEG")) {
+        promptManual("请确认头环已正确佩戴、电极接触良好，然后点「我已执行，继续」。")
+        checkEegAuthenticity(collectStreamValues("NTF_EEG", 30))
+    },
     auto("DATA-FUNC-016", "spec 不支持流无数据（反向）", CHAPTER, Priority.P1, 300_000) {
         val spec = TestConfig.targetSpec()
         val unsupported = spec.streams.filterValues { !it.supported || it.channels <= 0 }.keys.toList()

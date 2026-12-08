@@ -43,8 +43,8 @@ Test Cases/Automation/
 │   ├── ProbeDeviceTest.kt             # 设备能力探针（配合 gradlew probeDevice）
 │   └── FilterProbeTest.kt             # FILTER_* 读写诊断探针（只打印不断言）
 ├── known_issues.json                  # 失败用例 → 问题编号映射（HTML 报告用）
-├── make_html_report.py                # report_*.json → reports/report_<model>.html
-├── reports/report_<model>.html        # 已生成的 HTML 报告（按型号覆盖）
+├── make_html_report.py                # report_*.json → reports/sdk<版本>/report_<model>.html
+├── reports/sdk<版本>/report_<model>.html  # 已生成的 HTML 报告（按 SDK 版本归档，同版本按型号覆盖）
 └── Generalized/                       # 通用用例（按章节，与型号无关）
     ├── 00_Smoke/ 00_Longevity/ 00_Stress/
     ├── 01_Control_Scan … 07_Battery_Log
@@ -60,24 +60,22 @@ Test Cases/Automation/
 
 ```json
 {
-  "targetIdentity": "9AA0",
+  "targetIdentity": "9A9B",
   "devices": [
-    {"model": "Cerelax-Pro", "namePrefix": "Cerelax", "mac": "BC:93:2A:3F:85:17", "identity": "8517"},
     {"model": "Cerelax-Pro", "namePrefix": "Cerelax", "mac": "BC:93:2A:3F:97:46", "identity": "9746"},
-    {"model": "gForceMax",  "namePrefix": "gForceMax", "mac": "BC:93:2A:3F:9A:A7", "identity": "9AA7"},
-    {"model": "gForceMax",  "namePrefix": "gForceMax", "mac": "BC:93:2A:3F:9A:A0", "identity": "9AA0"},
-    {"model": "OB6000C",    "namePrefix": "OB6000C",  "mac": "78:1C:9D:E4:6C:6B", "identity": "6C6B"}
+    {"model": "OB6000C",    "namePrefix": "OB6000C",  "mac": "78:1C:9D:E4:6C:6B", "identity": "6C6B"},
+    {"model": "gForceMax-E", "namePrefix": "gForceMax-E", "mac": "BC:93:2A:3F:9A:9B", "identity": "9A9B"}
   ]
 }
 ```
 
 | 想测的设备 | `targetIdentity` 改成 |
 |---|---|
-| Cerelax-Pro（8517） | `"8517"` |
 | Cerelax-Pro（9746） | `"9746"` |
-| gForceMax（9AA7） | `"9AA7"` |
-| gForceMax（9AA0） | `"9AA0"` |
-| OB6000C | `"6C6B"` |
+| OB6000C（6C6B） | `"6C6B"` |
+| gForceMax-E（9A9B，科研版） | `"9A9B"` |
+
+> 普通版 gForceMax 已不再受通用 SDK 支持，相关登记与 spec 已移除；仅保留科研版 gForceMax-E（`E` = 科研版）。
 
 改完跑测试即可（见 §6）。目标设备匹配统一走 `TestConfig.matchesTarget`：
 **mac 精确命中 > 广播名后四位 identity**，多台登记不会互相误命中。
@@ -99,7 +97,7 @@ Test Cases/Automation/
       "model": "Cerelax-Pro",          // 型号名，决定加载 device_specs/<model>.json
       "namePrefix": "Cerelax",         // 广播名前缀（备用匹配）
       "mac": "BC:93:2A:3F:85:17",      // MAC（精确匹配优先）
-      "identity": "8517"               // 广播名后四位（备选匹配）
+      "identity": "9746"               // 广播名后四位（备选匹配）
     }
   ],
   "params": {                          // 通用测试参数，可覆盖内置默认
@@ -120,7 +118,7 @@ Test Cases/Automation/
     "longevityStreamSeconds": 30,
     "binPath": "...",                   // bin 回放/解析用的本地 bin 路径
     "multiBinPaths": ["...", "..."],    // 多 bin 同步回放的文件列表
-    "multiReplayEnabled": false         // 是否启用多 bin 同步回放
+    "multiReplayEnabled": true          // 是否启用多 bin 同步回放
   }
 }
 ```
@@ -136,7 +134,6 @@ Test Cases/Automation/
   "model": "Cerelax-Pro",
   "type": "脑电头环（2 通道 EEG + 2 通道 PPG + 6 轴 IMU 聚合 + 电极接触检测）",
   "namePrefix": "Cerelax",
-  "relax": true,                        // 是否提供 SensorAlgo 放松指数（缺省 false）
   "streams": {                          // 数据流能力
     "NTF_EEG": {"supported": true, "channels": 2},
     "NTF_PPG": {"supported": true, "channels": 2},
@@ -176,12 +173,11 @@ Test Cases/Automation/
 
 - **流**：`streams[key].supported == true && channels > 0` 才认为支持，否则用例记 SKIP。
 - **采样率**：`settable == true` 才测 `setParam` 设置；`coStream` 非空表示该流随主流起停；
-  可选 `subStreams` 表示该采样率同时作用于哪些子流（如 gForceMax 的 `IMU_SAMPLE_RATE`
+  可选 `subStreams` 表示该采样率同时作用于哪些子流（如 gForceMax-E 的 `IMU_SAMPLE_RATE`
   同时作用于 `NTF_ACC/NTF_GYRO/NTF_EULER_DATA/NTF_QUATERNION`）。
 - **通道数**：用例用 `spec.channels(key)` 断言，不写死数值。
 - **IMU 子流**：`streams` 还含 `NTF_GFORCE_ACC/NTF_GFORCE_GYRO/NTF_GFORCE_EULER/NTF_GFORCE_QUAT`
-  子流项（Cerelax 仅 ACC/GYRO 有独立开关，gForceMax 四项全有），供 `CerelaxSpec` 校验聚合流拆分。
-- **放松指数**：`relax == true` 表示设备提供 SensorAlgo 的 RELAX 能力（缺省 false）。
+  子流项（Cerelax 仅 ACC/GYRO 有独立开关，gForceMax-E 四项全有），供 `CerelaxSpec` 校验聚合流拆分。
 - **滤波**：spec 的 `filters` 只声明「支持哪些 FILTER_* 键」，实际可切换键以设备
   `getParam("FILTER")` 返回的聚合列表为准（两者不一致时用 `FilterProbeTest` 诊断）。
 
@@ -300,14 +296,14 @@ JSON 结构：`summary` + `results` 数组，每条用例一个对象：
 
 ### 10.1 HTML 报告
 
-把 Demo 导出的 `report_*.json` 转成可读的 HTML 报告（每型号一份，文件名不含时间戳，覆盖上一版）：
+把 Demo 导出的 `report_*.json` 转成可读的 HTML 报告（按 SDK 版本分目录，每型号一份，文件名不含时间戳，覆盖同版本上一版）：
 
 ```powershell
-python "Test Cases/Automation/make_html_report.py" reports/report_gForceMax_20261125_122752.json
-python "Test Cases/Automation/make_html_report.py" reports/*.json --out reports
+python "Test Cases/Automation/make_html_report.py" reports/report_gForceMax-E_20261125_122752.json --sdk 1.4.6
+python "Test Cases/Automation/make_html_report.py" "reports/*.json" --sdk 1.5.0
 ```
 
-- 输出：`reports/report_<model>.html`，含「总用例 / 通过 / 失败 / 跳过 / 待人工 / 通过率（已执行）」概览、
+- 输出：`reports/sdk<版本>/report_<model>.html`（`--sdk` 指定版本后自动归档，`--out` 可显式覆盖目录），含「总用例 / 通过 / 失败 / 跳过 / 待人工 / 通过率（已执行）」概览、
   缺陷清单、按章节用例明细。
 - 自动/半自动/人工三类都进报告并标注；spec 不支持（`detail` 以「当前设备 spec 不支持」开头）的用例不进报告。
 - 通过率 = 通过 / 已执行（通过 + 失败 + 跳过），`PENDING`（待人工）不计入分母。
@@ -345,12 +341,12 @@ instrumentation 运行没有报告，直接看 Gradle 测试结果 + `adb logcat
 
 | 层 | 规模 | 说明 |
 |---|---:|---|
-| Demo 自动化（`AndroidAutomationTests/`） | 188 条 | 覆盖全部可自动化手工用例；仅 `HW-MAN-*` 人工硬件项无自动化 |
-| Instrumentation（`Generalized/`） | 147 个章节用例方法 | 另有 4 个 smoke/longevity/stress 总测；Demo 的子集，其中 16 个 `@Ignore` |
-| Cerelax Pro 手工 | 194 条 | `Test Cases/Manual Cases/Cerelax Pro/` |
-| gForceMax 手工 | 177 条 | `Test Cases/Manual Cases/gForceMax/`，已按 spec 排除不适用能力 |
-| OB6000C 手工 | 186 条 | `Test Cases/Manual Cases/OB6000C/`，已按 spec 排除不适用能力 |
+| Demo 自动化（`AndroidAutomationTests/`） | 167 条 | 覆盖全部可自动化手工用例；仅 `HW-MAN-*` 人工硬件项无自动化 |
+| Instrumentation（`Generalized/`） | 145 个章节用例方法 | 另有 4 个 smoke/longevity/stress 总测；Demo 的子集，其中 16 个 `@Ignore` |
+| Cerelax Pro 手工 | 173 条 | `Test Cases/Manual Cases/Cerelax Pro/` |
+| gForceMax-E 手工 | 166 条 | `Test Cases/Manual Cases/gForceMax-E/`，已按 spec 排除不适用能力 |
+| OB6000C 手工 | 166 条 | `Test Cases/Manual Cases/OB6000C/`，已按 spec 排除不适用能力 |
 
-- Instrumentation 尚未覆盖约 50 条 Cerelax 非人工用例（SensorAlgo 整段、`SYS-ROB-*`、部分 `MISC/BIN/MULTI/PARAM` 边界）。
+- Instrumentation 尚未覆盖 22 条 Cerelax 非人工用例（`SYS-ROB-*`、部分 `MISC/BIN/MULTI/PARAM` 边界）。
 - 两套入口的用例 ID 与方法名映射一致；`@Ignore` 需区分“Android 不适用”和“未实现”。
 - 只有 Demo 侧生成 `report_*.json/.txt`；Instrumentation 以 Gradle 结果 + logcat 为准（见 §10、§11）。

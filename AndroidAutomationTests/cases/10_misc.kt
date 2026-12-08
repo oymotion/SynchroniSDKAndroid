@@ -1,8 +1,10 @@
 package com.oymotion.sensorcapiktdemo.automation
 
+import com.oymotion.sensor.ble.SensorBleBridge
 import com.oymotion.sensor.capi.*
 import com.oymotion.sensorcapiktdemo.TestConfig
 import com.oymotion.sensorcapiktdemo.cerelaxpro.CerelaxSpec
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
 
 private const val CHAPTER = "10_底层接口与边界"
@@ -20,106 +22,9 @@ private suspend fun TestContext.ensureDisconnected(p: SensorProfile) {
 
 val miscCases = listOf(
     // =====================================================================================
-    // SensorAlgo 底层接口与边界
-    // =====================================================================================
-    auto("MISC-BND-001", "SensorAlgo 未 init 直接推送/取结果被拒绝", CHAPTER, Priority.P0, 60_000) {
-        val algo = SensorAlgo()
-        try {
-            check(!algo.hasInit(), "构造后 hasInit 应为 false")
-            val push = algo.safePush(arrayOf(), 5_000)
-            log("未 init pushSamples(arrayOf()) -> $push")
-            check(!push, "未 init 时 pushSamples 应返回 false")
-            val result = algo.safeResult("EEG", 5_000)
-            check(algoError(result), "未 init 时 getResult 应返回错误，实际=$result")
-            "push=false result='${result.trim().take(60)}'"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("MISC-BND-002", "SensorAlgo 空数组与 null 元素被安全处理", CHAPTER, Priority.P1, 60_000) {
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            // 无数据时 getResult 会返回初始占位行（STEP=0 / TIMESTAMP=-1 / VALID=0），
-            // 这是正常空态而非脏数据（见 DATA-ROB-003），因此以「推送前后 STEP 不变」为判据。
-            val beforeResult = algo.safeResult("EEG")
-            check(!algoError(beforeResult), "初始 getResult(EEG) 不应报错: $beforeResult")
-            val before = algoRows(beforeResult).lastOrNull()?.firstOrNull()?.toIntOrNull()
-
-            val empty = algo.safePush(arrayOf(), 5_000)
-            log("pushSamples(arrayOf()) -> $empty")
-            check(!empty, "空数组推送应被拒绝/忽略（返回 false），实际=$empty")
-
-            @Suppress("UNCHECKED_CAST")
-            val withNull = arrayOfNulls<SensorData>(2) as Array<SensorData>
-            val nullPush = algo.safePush(withNull, 5_000)
-            log("pushSamples(含 null 元素) -> $nullPush")
-            check(!nullPush, "含 null 元素的推送应被拒绝/忽略（返回 false），实际=$nullPush")
-
-            val result = algo.safeResult("EEG", 5_000)
-            log("空/null 推送后 getResult(EEG) -> ${result.trim().take(80)}")
-            check(!algoError(result), "空/null 推送后 getResult 不应报错: $result")
-            val after = algoRows(result).lastOrNull()?.firstOrNull()?.toIntOrNull()
-            check(
-                after == before,
-                "空/null 推送不应推进算法结果（before STEP=$before after STEP=$after）: $result",
-            )
-            "before=$before after=$after"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("MISC-BND-003", "SensorAlgo 通道数不匹配的批次被拒绝或忽略", CHAPTER, Priority.P0,
-        180_000, requires = setOf("NTF_EEG")) {
-        val spec = TestConfig.targetSpec()
-        val eegChannels = CerelaxSpec.expectedChannels(spec, "NTF_EEG") ?: 0
-        val p = connected()
-        val listed = runCatching { CerelaxSpec.parseSwitchList(p.getParam("NTF")).map { it.first } }
-            .getOrDefault(emptyList())
-            .toSet()
-        // 选一个支持、有独立开关、且通道数与 EEG 不同的流，构造“通道数不匹配”的批次
-        val altKey = listOf("NTF_IMU", "NTF_GFORCE_ACC", "NTF_GFORCE_GYRO", "NTF_SPO2", "NTF_IMPEDANCE")
-            .firstOrNull { key ->
-                key in spec.supportedStreams && key in listed &&
-                    CerelaxSpec.expectedChannels(spec, key)?.let { it != eegChannels } == true
-            } ?: skip("没有可独立开关且通道数与 EEG($eegChannels) 不同的流，无法构造不匹配批次")
-
-        val alt = collectAlgoBatches(altKey, 100, 1_000, profile = p)
-        val batch = alt.first()
-        val actualChannels = batch.channelCount
-        val batchType = DataType.nameOf(batch.dataType)
-        check(
-            actualChannels > 0 && actualChannels != eegChannels,
-            "构造的批次通道数($actualChannels)应与 EEG($eegChannels) 不同",
-        )
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            algo.safeSetParam("EEG_SAMPLE_RATE", "1000")
-            // 基线必须可解析：getResult 报错/无数据行时不能把 null == null 当成通过。
-            val beforeResult = algo.safeResult("EEG")
-            check(!algoError(beforeResult), "基线 getResult(EEG) 报错: $beforeResult")
-            val before = algoRows(beforeResult).lastOrNull()?.firstOrNull()?.toIntOrNull()
-            check(before != null, "基线 getResult(EEG) 无数据行，无法判定是否产生新结果: $beforeResult")
-
-            val pushed = algo.safePush(alt.toTypedArray())
-            log("pushSamples($altKey -> $batchType, ${actualChannels}ch) -> $pushed")
-            val afterResult = algo.safeResult("EEG")
-            val after = algoRows(afterResult).lastOrNull()?.firstOrNull()?.toIntOrNull()
-            check(
-                !pushed || after == before,
-                "通道数不匹配的批次不应被接受并产出新 EEG 结果（pushed=$pushed before=$before after=$after）",
-            )
-            "pushed=$pushed alt=$batchType(${actualChannels}ch) baseline=$before after=$after"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-
-    // =====================================================================================
     // 负向/边界（与 Instrumentation CerelaxBoundaryTest 原骨架逐条对应）
     // =====================================================================================
-    auto("MISC-BND-004", "getSensor 空/非法/未创建 MAC 返回 null", CHAPTER, Priority.P1) {
+    auto("MISC-BND-001", "getSensor 空/非法/未创建 MAC 返回 null", CHAPTER, Priority.P1) {
         check(controller.getSensor("") == null, "空 MAC 应返回 null")
         check(controller.getSensor("INVALID_MAC") == null, "格式非法 MAC 应返回 null")
         // 00:00:00:00:00:00 格式合法，09 章 ASYNC-FUNC-002 会 requireSensor 创建它，
@@ -131,7 +36,7 @@ val miscCases = listOf(
         "null as expected"
     },
 
-    auto("MISC-BND-005", "未连接时 getDeviceInfo 不崩溃（null 或缓存值）", CHAPTER, Priority.P1, 120_000) {
+    auto("MISC-BND-002", "未连接时 getDeviceInfo 不崩溃（null 或缓存值）", CHAPTER, Priority.P1, 120_000) {
         val p = requireTarget()
         ensureDisconnected(p)
         // README 只约定 READY + init 后 DeviceInfo 有效，未承诺断开后清空；
@@ -145,7 +50,7 @@ val miscCases = listOf(
     },
 
     // 未连接 init 属状态机保护，失败即视为真 bug，优先级 P0。
-    auto("MISC-BND-006", "未连接时 init 返回 false", CHAPTER, Priority.P0, 120_000) {
+    auto("MISC-BND-003", "未连接时 init 返回 false", CHAPTER, Priority.P0, 120_000) {
         val p = requireTarget()
         ensureDisconnected(p)
         check(
@@ -160,53 +65,12 @@ val miscCases = listOf(
     },
 
     // =====================================================================================
-    // MISC-FUNC-001..009（对应 Instrumentation CerelaxBoundaryTest 的 @Test 方法）
+    // MISC-FUNC-001..008（对应 Instrumentation CerelaxBoundaryTest 的 @Test 方法）
     // =====================================================================================
 
-    // MISC-FUNC-001：hasDeviceFoundCallback 查询 —— Android 无此接口（仅 setOnScanResultListener）。
-    manual(
-        "MISC-FUNC-001", "hasDeviceFoundCallback 查询（Android 无此接口）", CHAPTER, Priority.P2,
-        steps = listOf(
-            "Android 不适用：SensorController 无 hasDeviceFoundCallback 等价接口，仅提供 setOnScanResultListener",
-        ),
-    ),
-
-    // MISC-FUNC-002：Sample.reset 清空字段 —— Android Sample 不可变、无 reset()。
-    manual(
-        "MISC-FUNC-002", "Sample.reset 清空字段（Android 无 reset）", CHAPTER, Priority.P1,
-        steps = listOf(
-            "Android 不适用：SensorData.Sample 为不可变 final 类，无 reset() 对象复用接口",
-        ),
-    ),
-
-    // MISC-FUNC-003：SensorData.clear/reset 复用 —— Android SensorData 不可变、无此接口。
-    manual(
-        "MISC-FUNC-003", "SensorData.clear/reset 复用（Android 无此接口）", CHAPTER, Priority.P1,
-        steps = listOf(
-            "Android 不适用：SensorData 为不可变对象，无 clear()/reset() 复用接口",
-        ),
-    ),
-
-    // MISC-FUNC-004：flatbuffers 序列化往返 —— Android 落盘/解析走 replayBinFile/parseBinToCsv。
-    manual(
-        "MISC-FUNC-004", "SensorData flatbuffers 序列化往返（Android 无此接口）", CHAPTER, Priority.P1,
-        steps = listOf(
-            "Android 不适用：SensorData 无 to_flatbuffers/from_flatbuffers；" +
-                "bin 落盘/解析改由 SensorController.replayBinFile / parseBinToCsv 承担",
-        ),
-    ),
-
-    // MISC-FUNC-005：池化反序列化 —— Android 无 from_flatbuffers_pooled。
-    manual(
-        "MISC-FUNC-005", "SensorData from_flatbuffers_pooled 池化（Android 无此接口）", CHAPTER, Priority.P1,
-        steps = listOf(
-            "Android 不适用：无池化反序列化接口 from_flatbuffers_pooled",
-        ),
-    ),
-
-    // MISC-FUNC-006：连续多批 SensorData 的 startSampleIndex 存在且为非负整数。
+    // MISC-FUNC-001：连续多批 SensorData 的 startSampleIndex 存在且为非负整数。
     auto(
-        "MISC-FUNC-006", "SensorData.startSampleIndex 存在且非负", CHAPTER, Priority.P1,
+        "MISC-FUNC-001", "SensorData.startSampleIndex 存在且非负", CHAPTER, Priority.P1,
         180_000, requires = setOf("NTF_EEG"),
     ) {
         val p = connected()
@@ -231,11 +95,11 @@ val miscCases = listOf(
         "batches=${indices.size}"
     },
 
-    // MISC-FUNC-007：DeviceState.INVALID 常量存在；未连接 init 不生效；状态机可恢复。
+    // MISC-FUNC-002：DeviceState.INVALID 常量存在；未连接 init 不生效；状态机可恢复。
     // 注意：INVALID 的真实触发路径属手工 semi-auto 用例（可能不可达），本自动用例只做
     // 常量/状态机冒烟，不宣称验证「进入 INVALID」。
     auto(
-        "MISC-FUNC-007", "DeviceState.INVALID 常量存在 + 未连接 init 被拒 + 状态机可恢复（不含 INVALID 触发）",
+        "MISC-FUNC-002", "DeviceState.INVALID 常量存在 + 未连接 init 被拒 + 状态机可恢复（不含 INVALID 触发）",
         CHAPTER, Priority.P2, 180_000,
     ) {
         // DeviceState / DataType 是 Java int 常量类（非 Kotlin enum），用 nameOf 做名称解析冒烟。
@@ -275,9 +139,9 @@ val miscCases = listOf(
         "state machine recovered"
     },
 
-    // MISC-FUNC-008：DeviceInfo 能力字段完整，且各流通道数与 spec（单一事实来源）一致。
+    // MISC-FUNC-003：DeviceInfo 能力字段完整，且各流通道数与 spec（单一事实来源）一致。
     auto(
-        "MISC-FUNC-008", "DeviceInfo 能力字段完整且与 spec 一致", CHAPTER, Priority.P1,
+        "MISC-FUNC-003", "DeviceInfo 能力字段完整且与 spec 一致", CHAPTER, Priority.P1,
         180_000,
     ) {
         val info = connected().getDeviceInfo()
@@ -308,6 +172,26 @@ val miscCases = listOf(
             check(v >= 0f, "$name SampleRate 应 >= 0，实际=$v")
         }
 
+        // AAR 其余公开字段（字符串非空 / 数值非负），覆盖完整字段面。
+        check(info.deviceName.isNotBlank(), "deviceName 应为非空")
+        check(info.firmwareVersion.isNotBlank(), "firmwareVersion 应为非空")
+        val extendedNums = listOf(
+            "mtuSize" to info.mtuSize.toLong(), "emgGain" to info.emgGain.toLong(),
+            "eegGain" to info.eegGain.toLong(), "ecgGain" to info.ecgGain.toLong(),
+            "peripheralLatency" to info.peripheralLatency.toLong(),
+            "supervisionTimeoutMs" to info.supervisionTimeoutMs.toLong(),
+        )
+        for ((name, v) in extendedNums) {
+            check(v >= 0, "$name 应 >= 0，实际=$v")
+        }
+        val extendedFloats = listOf(
+            "emgMaxSampleRate" to info.emgMaxSampleRate, "eegMaxSampleRate" to info.eegMaxSampleRate,
+            "ecgMaxSampleRate" to info.ecgMaxSampleRate, "connectionIntervalMs" to info.connectionIntervalMs,
+        )
+        for ((name, v) in extendedFloats) {
+            check(v >= 0f, "$name 应 >= 0，实际=$v")
+        }
+
         // 型号差异只来自 spec：支持流通道数必须一致，不支持流必须为 0（不写死具体型号数值）。
         val spec = TestConfig.targetSpec()
         check(spec.streams.isNotEmpty(), "目标型号未注册任何流规格")
@@ -325,24 +209,8 @@ val miscCases = listOf(
         "model=${info.modelName} streams=${spec.streams.size}"
     },
 
-    // MISC-FUNC-009：submit 后台线程执行器 —— Android 无 submit，不适用。
-    manual(
-        "MISC-FUNC-009", "submit 后台线程执行器（Android 无此接口）", CHAPTER, Priority.P2,
-        steps = listOf(
-            "Android 不适用：无 submit 线程调度 API，后台阻塞式调用改用 Kotlin suspend 扩展",
-        ),
-    ),
-
-    // MISC-FUNC-010：submit 执行阻塞式连接/断开 —— Android 无 submit，不适用。
-    manual(
-        "MISC-FUNC-010", "submit 执行阻塞式连接/断开（Android 无此接口）", CHAPTER, Priority.P2,
-        steps = listOf(
-            "Android 不适用：阻塞式 connect/disconnect 由 suspend 扩展（返回布尔）替代 submit",
-        ),
-    ),
-
-    // MISC-FUNC-012：onSuspend（App 退后台通知）重复调用不崩溃、不抛异常。auto（无需设备）。
-    auto("MISC-FUNC-012", "onSuspend 重复调用不抛异常", CHAPTER, Priority.P1) {
+    // MISC-FUNC-004：onSuspend（App 退后台通知）重复调用不崩溃、不抛异常。auto（无需设备）。
+    auto("MISC-FUNC-004", "onSuspend 重复调用不抛异常", CHAPTER, Priority.P1) {
         try {
             controller.onSuspend()
             controller.onSuspend()
@@ -352,14 +220,194 @@ val miscCases = listOf(
         "onSuspend x2 OK"
     },
 
-    // MISC-FUNC-011：SensorAlgo 算法模块可加载、版本号合法。
-    auto("MISC-FUNC-011", "SensorAlgo 构造实例与算法版本", CHAPTER, Priority.P1, 60_000) {
-        val version = SensorAlgo.getAlgoCapiVersion()
-        log("SensorAlgo.getAlgoCapiVersion() = $version")
-        check(version > 0, "算法版本号应为正整数，实际=$version")
-        // 构造不抛异常即说明 AAR 内算法动态库可加载
-        val algo = SensorAlgo()
-        runCatching { algo.destroy() }
-        "algoVersion=$version"
+    // 原 SensorAlgo 算法模块用例已随 1.5.0 公共 SDK 移除而删除。
+
+    // MISC-FUNC-005：1.5.0 新增的动态库加载入口与 BuildConfig 版本常量。auto（无需设备）。
+    auto("MISC-FUNC-005", "loadSensorLibrary 幂等且 AAR 版本常量正确", CHAPTER, Priority.P1) {
+        // 1.5.0 起 native 库由 SensorBleBridge 静态块反射读 BuildConfig 后加载；
+        // 显式重复调用应幂等（同一库重复 loadLibrary 不抛异常）。
+        SensorBleBridge.loadSensorLibrary()
+        SensorBleBridge.loadSensorLibrary()
+        check(
+            BuildConfig.SENSOR_LIBRARY_NAME == "sensor",
+            "SENSOR_LIBRARY_NAME 应为 sensor，实际=${BuildConfig.SENSOR_LIBRARY_NAME}",
+        )
+        check(
+            BuildConfig.SENSOR_JNI_LIBRARY_NAME == "sensorcapi_jni",
+            "SENSOR_JNI_LIBRARY_NAME 应为 sensorcapi_jni，实际=${BuildConfig.SENSOR_JNI_LIBRARY_NAME}",
+        )
+        check(!BuildConfig.DEBUG, "BuildConfig.DEBUG 应为 false（release AAR），实际=${BuildConfig.DEBUG}")
+        check(
+            BuildConfig.BUILD_TYPE == "release",
+            "BuildConfig.BUILD_TYPE 应为 release，实际=${BuildConfig.BUILD_TYPE}",
+        )
+        check(
+            BuildConfig.LIBRARY_PACKAGE_NAME == "com.oymotion.sensor.capi",
+            "LIBRARY_PACKAGE_NAME 应为 com.oymotion.sensor.capi，实际=${BuildConfig.LIBRARY_PACKAGE_NAME}",
+        )
+        check(
+            !java.lang.reflect.Modifier.isFinal(SensorProfile::class.java.modifiers),
+            "SensorProfile 自 1.5.0 起应为可继承类（不再 final）",
+        )
+        val version = controller.version
+        check(
+            version.startsWith(TestConfig.EXPECTED_SDK_VERSION_PREFIX),
+            "getVersion 应以 ${TestConfig.EXPECTED_SDK_VERSION_PREFIX} 开头，实际=$version",
+        )
+        "loadSensorLibrary x2 OK, version=$version"
+    },
+
+    // MISC-FUNC-006：DataType 全枚举 nameOf 映射完整且常量值唯一。auto（无需设备）。
+    auto("MISC-FUNC-006", "DataType 全枚举 nameOf 映射完整且值唯一", CHAPTER, Priority.P1) {
+        val types = listOf(
+            DataType.NTF_ACC, DataType.NTF_GYRO, DataType.NTF_MAG, DataType.NTF_EULER,
+            DataType.NTF_QUATERNION, DataType.NTF_GEST, DataType.NTF_EMG, DataType.NTF_ANGLE,
+            DataType.NTF_EEG, DataType.NTF_ECG, DataType.NTF_IMPEDANCE, DataType.NTF_IMU,
+            DataType.NTF_ADS, DataType.NTF_BRTH, DataType.NTF_IMPEDANCE_EXT, DataType.NTF_SPO2,
+            DataType.NTF_PPG,
+        )
+        check(types.distinct().size == types.size, "DataType 常量值应互不相同")
+        for (t in types) {
+            val name = DataType.nameOf(t)
+            check(name.isNotBlank(), "DataType.nameOf($t) 不应为空")
+            check(name.startsWith("NTF_"), "DataType.nameOf($t) 应以 NTF_ 开头，实际='$name'")
+        }
+        "types=${types.size} all mapped"
+    },
+
+    // MISC-FUNC-007：DeviceState 全枚举 nameOf 映射完整且常量值唯一。auto（无需设备）。
+    auto("MISC-FUNC-007", "DeviceState 全枚举 nameOf 映射完整且值唯一", CHAPTER, Priority.P1) {
+        val states = listOf(
+            DeviceState.DISCONNECTED, DeviceState.CONNECTING, DeviceState.CONNECTED,
+            DeviceState.READY, DeviceState.DISCONNECTING, DeviceState.INVALID,
+        )
+        check(states.distinct().size == states.size, "DeviceState 常量值应互不相同")
+        for (s in states) {
+            check(DeviceState.nameOf(s).isNotBlank(), "DeviceState.nameOf($s) 不应为空")
+        }
+        "states=${states.size} all mapped"
+    },
+
+    // MISC-BND-004：未连接时 fetchDeviceInfo 不崩溃（抛异常 / 空 modelName / 超时均接受）。
+    auto("MISC-BND-004", "未连接时 fetchDeviceInfo 不崩溃（抛异常或空 modelName）", CHAPTER, Priority.P1, 120_000) {
+        val p = requireTarget()
+        ensureDisconnected(p)
+        // fetchDeviceInfo 为 AAR suspend 扩展，未连接时原生可能不回调，这里强制限时兜底
+        val outcome = withTimeoutOrNull(TestConfig.READY_TIMEOUT_MS + 2_000L) {
+            runCatching { p.fetchDeviceInfo(3000) }
+                .fold(
+                    onSuccess = { "info:${it.modelName}" },
+                    onFailure = { e -> "threw:${e.javaClass.simpleName}" },
+                )
+        } ?: "timeout"
+        outcome
+    },
+
+    // MISC-BND-005：SensorData.info()/samples() 返回非空且与取值一致（info 头已正确解析）。
+    auto("MISC-BND-005", "SensorData.info()/samples() 返回非空且取值一致", CHAPTER, Priority.P1, 120_000) {
+        val d = captureBatch(requireTarget())
+        val info = d.info()
+        val samples = d.samples()
+        check(info != null && samples != null, "info()/samples() 不应返回 null")
+        check(d.channelCount > 0, "channelCount 应 > 0")
+        check(d.sampleCount > 0, "sampleCount 应 > 0")
+        "info=${info.remaining()}B samples=${samples.remaining()}B channels=${d.channelCount} samples=${d.sampleCount}"
+    },
+
+    // MISC-FUNC-008：fetchDeviceInfo 刷新后 getDeviceInfo 返回一致缓存（modelName 相同）。
+    auto("MISC-FUNC-008", "fetchDeviceInfo 刷新后 getDeviceInfo 缓存一致", CHAPTER, Priority.P1, 120_000) {
+        val p = connected()
+        val cached = p.getDeviceInfo()
+            ?: throw AssertionError("getDeviceInfo() 不应返回 null")
+        val fetched = withTimeoutOrNull(TestConfig.READY_TIMEOUT_MS + 2_000L) {
+            runCatching { p.fetchDeviceInfo(3000) }.getOrNull()
+        } ?: throw AssertionError("fetchDeviceInfo 超时或失败")
+        check(
+            fetched.modelName == cached.modelName,
+            "fetchDeviceInfo 后缓存 modelName 应一致（cached='${cached.modelName}' fetched='${fetched.modelName}'）",
+        )
+        "model=${fetched.modelName}"
+    },
+
+    // MISC-FUNC-009：起流后 onSuspend 通知不应停流（数据持续到达）。人工切后台场景见手工 SYS-ROB-005。
+    auto("MISC-FUNC-009", "起流后 onSuspend 不导致停流", CHAPTER, Priority.P1, 120_000) {
+        val p = connected()
+        val batches = CopyOnWriteArrayList<SensorData>()
+        p.setOnDataListener { _, list ->
+            for (d in list) if (d.sampleCount > 0) batches.add(d)
+        }
+        check(p.startDataNotification(), "startDataNotification 失败")
+        try {
+            waitFor({ batches.isNotEmpty() }, TestConfig.DATA_TIMEOUT_MS, "onSuspend 前收到首批数据")
+            val before = batches.size
+            controller.onSuspend()
+            // onSuspend 是退后台通知，不应停止已建立的数据流
+            waitFor({ batches.size > before }, TestConfig.DATA_TIMEOUT_MS, "onSuspend 后数据持续到达")
+        } finally {
+            runCatching { p.stopDataNotification() }
+        }
+        "onSuspend 后数据持续到达（${batches.size} 批）"
+    },
+
+    // MISC-FUNC-010：SensorController.getParam（Controller 级参数）回调式。auto（无需设备）。
+    // 回调 OnParamListener.onParam(value, errorMsg)：第一个参数才是值，第二个是错误信息。
+    auto("MISC-FUNC-010", "SensorController.getParam(BACK_END) 回调式", CHAPTER, Priority.P1, 60_000) {
+        val results = CopyOnWriteArrayList<String>()
+        controller.getParam("BACK_END") { value, errorMsg ->
+            results.add(if (errorMsg.isNullOrBlank()) value else "Error: $errorMsg")
+        }
+        waitFor({ results.isNotEmpty() }, 10_000, "Controller.getParam(BACK_END) 回调")
+        val result = results.first()
+        check(result.isNotBlank(), "getParam(BACK_END) 应返回非空结果")
+        check(!result.startsWith("Error"), "getParam(BACK_END) 不应报错，实际=$result")
+        "getParam(BACK_END) -> $result"
+    },
+
+    // MISC-FUNC-011：getSensors 返回全部已创建 profile。
+    auto("MISC-FUNC-011", "getSensors 返回全部已创建 profile", CHAPTER, Priority.P1, 60_000) {
+        val p = requireTarget()
+        val sensors = controller.getSensors()
+        check(sensors.any { it === p }, "getSensors 应包含刚 requireSensor 的 profile")
+        "sensors=${sensors.size}"
+    },
+
+    // MISC-FUNC-012：Java 回调式重载（connect/init/getBatteryLevel/setParam/disconnect）。
+    auto("MISC-FUNC-012", "Java 回调式重载 connect/init/getBatteryLevel/setParam", CHAPTER, Priority.P1, 180_000) {
+        val p = requireTarget()
+        ensureDisconnected(p)
+        try {
+            val connectRes = CopyOnWriteArrayList<String>()
+            p.connect { code, msg -> connectRes.add("code=$code msg=$msg") }
+            waitFor({ connectRes.isNotEmpty() }, TestConfig.CONNECT_TIMEOUT_MS, "connect 回调")
+            waitFor({ p.isReady() }, TestConfig.READY_TIMEOUT_MS, "设备 Ready")
+            val initRes = CopyOnWriteArrayList<String>()
+            p.init(TestConfig.PACKAGE_SAMPLE_COUNT, TestConfig.POWER_REFRESH_MS) { code, msg ->
+                initRes.add("code=$code msg=$msg")
+            }
+            waitFor({ initRes.isNotEmpty() }, TestConfig.INIT_TIMEOUT_MS.toLong(), "init 回调")
+            val battRes = CopyOnWriteArrayList<String>()
+            p.getBatteryLevel { power, msg -> battRes.add("power=$power msg=$msg") }
+            waitFor({ battRes.isNotEmpty() }, TestConfig.INIT_TIMEOUT_MS.toLong(), "getBatteryLevel 回调")
+            // setParam 回调重载：设回当前值，只验证回调触发、不改变设备状态。
+            // getParam("NTF") 会列出设备全量默认流（含本机不支持的项），只从 spec 支持的流里选 key。
+            val ntf = p.getParam("NTF")
+            val supportedKeys = CerelaxSpec.supportedStreamKeys(TestConfig.targetSpec())
+                .map { CerelaxSpec.paramKey(it) }
+                .toSet()
+            val (key, value) = CerelaxSpec.parseSwitchList(ntf).firstOrNull { it.first in supportedKeys }
+                ?: throw AssertionError("设备 getParam(NTF) 中无可切换的支持流，无法测 setParam 回调，实际=$ntf")
+            val paramRes = CopyOnWriteArrayList<String>()
+            p.setParam(key, value) { v, errorMsg ->
+                paramRes.add(if (errorMsg.isNullOrBlank()) v else errorMsg)
+            }
+            waitFor({ paramRes.isNotEmpty() }, TestConfig.INIT_TIMEOUT_MS.toLong(), "setParam 回调")
+            check(!paramRes.first().startsWith("Error"), "setParam($key,$value) 不应报错，实际=${paramRes.first()}")
+            val discRes = CopyOnWriteArrayList<String>()
+            p.disconnect { code, msg -> discRes.add("code=$code msg=$msg") }
+            waitFor({ discRes.isNotEmpty() }, TestConfig.CONNECT_TIMEOUT_MS, "disconnect 回调")
+            "connect=${connectRes.first()} init=${initRes.first()} battery=${battRes.first()} setParam($key=$value)"
+        } finally {
+            runCatching { if (p.getDeviceState() != DeviceState.DISCONNECTED) p.disconnect() }
+        }
     },
 )

@@ -11,7 +11,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
-import org.junit.Ignore
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -312,6 +311,9 @@ class CerelaxConnectionTest {
         )
         assertTrue("断链后 deviceState 应 DISCONNECTED", stateDisconnected)
         assertTrue("断链应触发 onError 回调", errors.isNotEmpty())
+        // 自动重连窗口内 isAutoReconnecting 应为 true（属性应反映重连过程）。
+        val sawReconnecting = waitUntil({ profile.isAutoReconnecting() }, 15000, "isAutoReconnecting==true（重连窗口）")
+        assertTrue("自动重连窗口内 isAutoReconnecting 应为 true", sawReconnecting)
 
         CerelaxTestSupport.pauseForManual("请【重新开启】待测 Cerelax 头环电源（或移回范围）")
         val reconnected = waitUntil(
@@ -647,24 +649,9 @@ class CerelaxConnectionTest {
         assertTrue("重复 disconnect 后应仍 DISCONNECTED", profile.getDeviceState() == DeviceState.DISCONNECTED)
     }
 
-    /** DEV-SM-017：BLE MTU 协商前后数据分包正确 —— Android SDK 未暴露 MTU 接口，需抓包/仪器验证。 */
-    @Ignore("Android SDK 未暴露 MTU 协商接口；分包正确性由底层 BLE 栈保证，需抓包/仪器人工验证")
+    /** DEV-SM-017：isAutoReconnecting 在未断链/正常连接/断开后均为 false；开关 setAutoReconnect 不影响该空闲态。 */
     @Test
-    fun devSm017_mtuNegotiation_packetCorrect() = Unit
-
-    /** DEV-SM-018：配对/bond 信息持久与免配对重连 —— 依赖系统蓝牙配对状态，需人工验证。 */
-    @Ignore("依赖系统蓝牙配对/bond 状态，需人工在系统设置配对后验证免配对重连")
-    @Test
-    fun devSm018_bondPersistence_reconnect() = Unit
-
-    /** DEV-SM-019：广播间隔与重连退避 —— 底层 BLE 栈时序，SDK 未暴露可断言接口，需抓包验证。 */
-    @Ignore("广播间隔与重连退避为底层 BLE 栈时序，Android SDK 未暴露可断言接口，需抓包验证")
-    @Test
-    fun devSm019_advInterval_backoff() = Unit
-
-    /** DEV-SM-020：isAutoReconnecting 在未断链/正常连接/断开后均为 false；开关 setAutoReconnect 不影响该空闲态。 */
-    @Test
-    fun devSm020_isAutoReconnecting_falseWhenNotRecovering() = runBlocking<Unit> {
+    fun devSm017_isAutoReconnecting_falseWhenNotRecovering() = runBlocking<Unit> {
         val target = requireTarget()
         val profile = controller.requireSensor(target.mac)!!
         assertFalse("未连接时 isAutoReconnecting 应为 false", profile.isAutoReconnecting())
@@ -681,5 +668,24 @@ class CerelaxConnectionTest {
         profile.disconnect()
         assertTrue("应到达 DISCONNECTED", CerelaxTestSupport.waitForState(profile, DeviceState.DISCONNECTED))
         assertFalse("主动断开后 isAutoReconnecting 应为 false", profile.isAutoReconnecting())
+    }
+
+    /** DEV-SM-018：disconnect 后重新 scan 仍能发现同一台设备（防止 SDK 把已知设备当“已连接”过滤掉）。 */
+    @Test(timeout = 180000)
+    fun devSm018_disconnectThenRescan_findsDevice() = runBlocking<Unit> {
+        val target = requireTarget()
+        val profile = controller.requireSensor(target.mac)!!
+        assertTrue("connect 应成功", profile.connect())
+        assertTrue("未到达 Ready", CerelaxTestSupport.waitForReady(profile))
+        assertTrue("disconnect 应返回 true", profile.disconnect())
+        assertTrue("应到达 DISCONNECTED", CerelaxTestSupport.waitForState(profile, DeviceState.DISCONNECTED))
+
+        // 断开后设备重新广播；扫描失败按 scanRetryIntervalMs 重试，规避 BLE 广播间隔抖动。
+        val again = CerelaxTestSupport.scanTargetWithRetry(controller, retries = 2)
+        assertNotNull("断开后重新 scan 应在 3 次内发现设备 ${target.mac}", again)
+        assertTrue(
+            "重新扫描到的 MAC 应一致（scan=${again!!.mac} expect=${target.mac}）",
+            again.mac.equals(target.mac, ignoreCase = true)
+        )
     }
 }

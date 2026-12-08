@@ -120,6 +120,31 @@ private class ReplayCollector {
 }
 
 /**
+ * 等待各成员批数稳定（连续 stableMs 无变化）后返回快照；超时返回最后一次观测值。
+ * stopBinReplay 是异步返回的，回放线程退出前可能再投递一批已解码数据。
+ */
+private suspend fun settleBatches(
+    collectors: List<ReplayCollector>,
+    stableMs: Long = 1_000,
+    timeoutMs: Long = 5_000,
+): List<Int> {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    var last = collectors.map { it.batches.get() }
+    var stableSince = System.currentTimeMillis()
+    while (System.currentTimeMillis() < deadline) {
+        delay(200)
+        val now = collectors.map { it.batches.get() }
+        if (now != last) {
+            last = now
+            stableSince = System.currentTimeMillis()
+        } else if (System.currentTimeMillis() - stableSince >= stableMs) {
+            break
+        }
+    }
+    return last
+}
+
+/**
  * 多文件同步回放用的 bin：显式读 `config.json` 的 `multiBinPaths`（对齐 RN 的 MULTI_BIN_PATHS），
  * 不再扫描目录。要求 ≥2 个存在的 bin，且各自 MAC 互不相同。
  */
@@ -134,12 +159,12 @@ private fun TestContext.multiBins(): Pair<List<String>, List<String>> {
 }
 
 /**
- * 多文件同时回放开关。已知 Android 原生层在多 bin 并行回放时会杀进程，
- * 默认关闭；改外部 config.json 的 `multiReplayEnabled=true` 可复现/验证修复。
+ * 多文件同时回放开关。SDK 1.5.0 已修复 JNI 局部引用失效导致的 SIGABRT，默认启用；
+ * 如需规避风险可改 config.json 的 `multiReplayEnabled=false` 临时关闭。
  */
 private fun TestContext.requireMultiReplayEnabled() {
     if (!TestConfig.MULTI_REPLAY_ENABLED) {
-        skip("multiReplay 默认关闭（已知多文件同时回放会杀进程）；改 config.json multiReplayEnabled=true 可验证")
+        skip("multiReplayEnabled=false（config.json 显式关闭多文件同步回放）")
     }
 }
 
@@ -190,7 +215,39 @@ val binCases = run {
             check(info.deviceName.isNotEmpty(), "deviceName 应非空")
             check(info.durationSec > 0, "durationSec 应 > 0")
             check(info.deviceInfo != null, "deviceInfo 应非 null")
-            "mac=${info.mac} deviceName=${info.deviceName} durationSec=${info.durationSec}"
+            // 元数据字段：数值非负（chipType/configVersion 0 表示未知，时间戳无 DATA 记录时为 0）
+            // featureMap / notifyDataFlag 是位图：bin 中低 32 位会符号扩展到 64 位，
+            // bit31 置位时按有符号 long 显示为负，故不能判 >= 0，仅按低 32 位无符号十六进制记录
+            check(info.configVersion >= 0, "configVersion 应 >= 0，实际=${info.configVersion}")
+            check(info.chipType >= 0, "chipType 应 >= 0，实际=${info.chipType}")
+            check(info.firstDataTsMs >= 0, "firstDataTsMs 应 >= 0，实际=${info.firstDataTsMs}")
+            check(info.lastDataTsMs >= 0, "lastDataTsMs 应 >= 0，实际=${info.lastDataTsMs}")
+            check(info.sensorDatas != null, "sensorDatas 应非 null")
+            // 每条流的 BinSensorDataConfig 换算元数据（16 位浮点→μV 的核心）
+            // 注：resolutionBits/packageSampleCount 在部分流（事件/命令类）可能未记录为 0，故按值域断言而非 >0
+            for (cfg in info.sensorDatas) {
+                check(cfg.dataType > 0, "sensorDatas.dataType 应 > 0，实际=${cfg.dataType}")
+                check(cfg.channelCount > 0, "sensorDatas.channelCount 应 > 0，实际=${cfg.channelCount}")
+                check(cfg.sampleRate >= 0.0, "sensorDatas.sampleRate 应 >= 0")
+                check(cfg.k >= 0.0, "sensorDatas.k 应 >= 0，实际=${cfg.k}")
+                check(
+                    cfg.channelMask != 0L,
+                    "sensorDatas.channelMask 应非 0（位图），实际=0x${cfg.channelMask.toULong().toString(16)}",
+                )
+                check(
+                    cfg.resolutionBits in 0..32,
+                    "sensorDatas.resolutionBits 应 ∈ [0,32]，实际=${cfg.resolutionBits}",
+                )
+                check(
+                    cfg.resolutionSigned == 0 || cfg.resolutionSigned == 1,
+                    "sensorDatas.resolutionSigned 应 ∈ {0,1}，实际=${cfg.resolutionSigned}",
+                )
+                check(cfg.packageSampleCount >= 0, "sensorDatas.packageSampleCount 应 >= 0，实际=${cfg.packageSampleCount}")
+            }
+            "mac=${info.mac} streams=${info.sensorDatas.size} cfg=${info.configVersion} chip=${info.chipType} " +
+                "featureMap=0x${(info.featureMap and 0xFFFFFFFFL).toString(16)} " +
+                "notifyDataFlag=0x${(info.notifyDataFlag and 0xFFFFFFFFL).toString(16)} " +
+                "detail=${info.sensorDatas.joinToString(";") { "dt=${it.dataType} k=${it.k} resBits=${it.resolutionBits} pkg=${it.packageSampleCount}" }}"
         },
         auto("BIN-FUNC-003", "getBinFileInfo 对不存在/空路径返回 null 或 valid=false",
             chapter, Priority.P1, 60_000) {
@@ -397,7 +454,7 @@ val binCases = run {
         auto("BIN-FUNC-013", "bin 回放 DataType 与 DeviceInfo ChannelCount>0 交叉验证",
             chapter, Priority.P1, 120_000) {
             // 现场录制目标设备自己的 bin：保证回放数据与 DeviceInfo/spec 同源，
-            // 避免复用 config.binPath 的跨型号预录 bin（如 gForceMax 目标回放 Cerelax-Pro bin）。
+            // 避免复用 config.binPath 中其它型号的预录 bin。
             val path = recordBin()
             val info = controller.getBinFileInfo(path)
             if (info == null || !info.valid || info.deviceInfo == null) {
@@ -406,7 +463,7 @@ val binCases = run {
             val deviceInfo = info.deviceInfo!!
             val spec = TestConfig.targetSpec()
             // 能力来源只认 spec：bin CONFIG 的 deviceInfo 不保证记录全部流
-            //（实测 gForceMax 的 bin 里 gestChannelCount=0，但回放确实产出 NTF_GEST）。
+            //（实测部分型号的 bin 里 gestChannelCount=0，但回放确实产出 NTF_GEST）。
             val allowed = CerelaxSpec.supportedStreamKeys(spec)
                 .mapNotNull { CerelaxSpec.KEY_TO_DATA_TYPE[it] }
                 .toMutableSet()
@@ -445,47 +502,6 @@ val binCases = run {
             val missing = declaredTypes.filter { it !in c.types }
             "allowed=$allowed got=${c.types} deviceInfoDeclared=$declaredTypes missing(录制可能未开)=$missing"
         },
-        // 多设备配对录制：对齐 RN 的 MULTI-FUNC-003-REC，产出 ≥2 个不同 MAC 的 bin，
-        // 把打印出的路径回填 config.json 的 multiBinPaths 后即可跑 BIN-FUNC-010。
-        auto("BIN-FUNC-010-REC", "多设备配对录制 bin（供多文件回放使用）", chapter, Priority.P1,
-            300_000) {
-            // LOG_PATH 必须在设备 connect/init 之前指向录制目录，否则 bin 落到用例诊断目录，findBins 查不到。
-            val dir = prepareBinLogDir()
-            val ready = ArrayList<SensorProfile>()
-            for (p in runCatching { requireKnownDevices() }.getOrDefault(emptyList())) {
-                if (ready.size == 2) break
-                if (runCatching { prepare(p) }.isSuccess) {
-                    ready += p
-                } else {
-                    log("设备 ${p.device.mac} 连接/init 未就绪，跳过")
-                }
-            }
-            if (ready.size < 2) skip("需要 ≥2 台可连接的就绪设备（当前 ${ready.size} 台）")
-
-            val before = findBins(dir).map { it.absolutePath }.toSet()
-            try {
-                val (started, errors) = controller.multiStartDataNotification(ready, 30_000, 5, 3)
-                check(started.values.all { it }, "多设备起流失败: $errors")
-                log("配对录制 ${RECORD_SECONDS}s -> ${dir.absolutePath}")
-                delay(RECORD_SECONDS * 1000L)
-            } finally {
-                runCatching { controller.multiStopDataNotification(ready, 10_000) }
-                ready.forEach { runCatching { it.disconnect() } }
-                runCatching { controller.setParam("DEBUG_ENABLED", "False") }
-            }
-
-            val infos = findBins(dir)
-                .filter { it.absolutePath !in before }
-                .mapNotNull { f ->
-                    controller.getBinFileInfo(f.absolutePath)?.mac
-                        ?.takeIf { it.isNotBlank() }
-                        ?.let { f.absolutePath to it }
-                }
-                .distinctBy { it.second }
-            check(infos.size >= 2, "配对录制应生成 ≥2 个不同 MAC 的 bin（实际=${infos.map { it.second }}）")
-            val paths = infos.take(2).map { it.first }
-            "paths=$paths（回填 config.json 的 multiBinPaths 后运行 BIN-FUNC-010）"
-        },
         auto("BIN-FUNC-010", "multiReplayBinFile 多文件同步回放", chapter, Priority.P1, 180_000) {
             requireMultiReplayEnabled()
             val (bins, macs) = multiBins()
@@ -511,17 +527,19 @@ val binCases = run {
                 )
                 check(c.types.isNotEmpty(), "成员 $i DataType 集合应非空")
             }
-            val beforeStop = collectors.map { it.batches.get() }
             macs.forEach { mac ->
                 val r = controller.stopBinReplay(mac)
                 log("stopBinReplay($mac) -> $r")
                 check(!r.startsWith("Error"), "stopBinReplay($mac) 应成功，实际=$r")
             }
-            delay(3_000)
+            // stopBinReplay 异步返回：回放线程退出前可能再投递最后一批数据。
+            // 先等批数稳定再取基线，验证停止后不再继续增长。
+            val settled = settleBatches(collectors)
+            delay(2_000)
             collectors.forEachIndexed { i, c ->
                 check(
-                    c.batches.get() == beforeStop[i],
-                    "停止后成员 $i 数据不应继续增长（${beforeStop[i]} -> ${c.batches.get()}）",
+                    c.batches.get() == settled[i],
+                    "停止并稳定后成员 $i 数据不应继续增长（${settled[i]} -> ${c.batches.get()}）",
                 )
             }
             "members=${bins.size} macs=$macs"
@@ -599,9 +617,7 @@ val binCases = run {
         },
         auto("BIN-BND-002", "multiReplayBinFile 空列表/单文件/无效/重复 MAC 不崩溃",
             chapter, Priority.P1, 120_000) {
-            // 当前 SDK 的 nativeMultiReplayBinFile 对任何调用都可能触发 JNI 崩溃
-            // （jstring invalid local reference -> SIGABRT），空列表/单文件也不例外。
-            // 必须在最前面统一门禁，否则会直接杀进程导致整轮无报告。
+            // 多文件回放统一走配置开关门禁（SDK 1.5.0 已修复 JNI 崩溃，默认启用）。
             requireMultiReplayEnabled()
             val empty = controller.multiReplayBinFile(
                 emptyList<String>(), emptyList<SensorProfile>(), true, 3_000,
@@ -678,12 +694,6 @@ val binCases = run {
         },
 
         // ---- BIN-ROB ------------------------------------------------------------------
-        manual("BIN-ROB-001", "磁盘不足跳过录制", chapter, Priority.P2,
-            steps = listOf(
-                "Android 不适用：Android 无法可靠模拟磁盘不足/只读（icacls 不适用于 app 私有目录），" +
-                    "需真机手工验证（Instrumentation 侧 @Ignore）。",
-                "人工步骤：把日志目录所在分区压到无剩余空间 → 起流 → 确认录制被跳过且不崩溃。",
-            )),
         auto("BIN-ROB-003", "回放控制重复调用幂等", chapter, Priority.P2, 120_000) {
             val path = binPathOrSkip()
             val mac = macOf(path)
@@ -721,58 +731,7 @@ val binCases = run {
             )
             "control idempotent mac=$replayMac"
         },
-        auto("BIN-ROB-004", "回放批次推入算法（离线算法一致性）",
-            chapter, Priority.P2, 240_000) {
-            val path = binPathOrSkip()
-            val info = controller.getBinFileInfo(path)
-                ?: throw AssertionError("bin 应可解析: $path")
-            val eegConfig = info.sensorDatas.firstOrNull { it.dataType == DataType.NTF_EEG }
-                ?: skip("预录 bin 不含 EEG，无法验证放松度算法")
-
-            val (p, mac) = startReplay(path, realtime = true)
-            val queue = ConcurrentLinkedQueue<SensorData>()
-            val eof = CountDownLatch(1)
-            p.setOnDataListener { _, list ->
-                list.filter { it.dataType == DataType.NTF_EEG }.forEach { queue.offer(it.clone()) }
-            }
-            p.setOnDataTransferStateChangeListener { _, transferring ->
-                if (!transferring) eof.countDown()
-            }
-
-            val algo = SensorAlgo()
-            check(algo.safeInit(), "SensorAlgo.init 返回 false")
-            try {
-                if (eegConfig.sampleRate > 0) {
-                    algo.safeSetParam("EEG_SAMPLE_RATE", eegConfig.sampleRate.toInt().toString())
-                }
-                val steps = mutableListOf<Int>()
-                var pushed = 0
-                val startedAt = System.currentTimeMillis()
-                while (System.currentTimeMillis() - startedAt < 30_000 && eof.count > 0) {
-                    val batch = ArrayList<SensorData>()
-                    while (true) {
-                        batch += queue.poll() ?: break
-                    }
-                    if (batch.isNotEmpty() && algo.safePush(batch.toTypedArray())) pushed++
-                    // 只取本次返回的最后一行，避免累计输出导致 STEP 序列回退
-                    val lastStep = algoRows(algo.safeResult("EEG")).lastOrNull()
-                        ?.firstOrNull()?.toIntOrNull()
-                    if (lastStep != null && steps.lastOrNull() != lastStep) steps += lastStep
-                    delay(100)
-                }
-
-                check(pushed > 0, "回放 EEG 批次应可推入算法")
-                check(steps.isNotEmpty(), "离线算法应产出结果行")
-                check(
-                    steps.zipWithNext().all { (a, b) -> b >= a },
-                    "回放算法 STEP 应单调递增: $steps",
-                )
-                "pushed=$pushed steps=${steps.size} ${steps.firstOrNull()}..${steps.lastOrNull()}"
-            } finally {
-                runCatching { algo.destroy() }
-                runCatching { controller.stopBinReplay(mac) }
-            }
-        },
+        // 回放批次推入算法用例随 1.5.0 公共 SDK 移除 SensorAlgo 而删除。
         auto("BIN-ROB-002", "multiReplayBinFile 组级 pause/resume/stop 幂等",
             chapter, Priority.P2, 180_000) {
             requireMultiReplayEnabled()

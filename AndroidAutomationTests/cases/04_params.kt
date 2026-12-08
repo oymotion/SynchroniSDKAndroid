@@ -67,50 +67,6 @@ private suspend fun restoreGest(p: SensorProfile, before: String?) {
     runCatching { p.setParam("NTF_GEST", if (before.contains("OFF")) "OFF" else "ON") }
 }
 
-/**
- * 持续推送 [seconds] 秒真实 EEG 批次，统计 `getResult("EEG")` 出现过的不同 STEP 数量
- * （用于验证算法 EEG_REFRESH_RATE 对输出频率的影响）。
- */
-private suspend fun TestContext.countRefreshSteps(algo: SensorAlgo, seconds: Long): Int {
-    val p = connected()
-    val onRet = try {
-        p.setParam("NTF_EEG", "ON")
-    } catch (e: Exception) {
-        "Error: ${e.message}"
-    }
-    check(!algoError(onRet), "NTF_EEG=ON 被拒绝（$onRet）")
-
-    val queue = ConcurrentLinkedQueue<SensorData>()
-    p.setOnDataListener { _, list ->
-        list.filter { it.dataType == DataType.NTF_EEG }.forEach { queue.offer(it.clone()) }
-    }
-    check(p.startDataNotification(), "startDataNotification 失败")
-
-    val steps = LinkedHashSet<Int>()
-    var rateSet = false
-    val deadline = System.currentTimeMillis() + seconds * 1000
-    try {
-        while (System.currentTimeMillis() < deadline) {
-            val batch = ArrayList<SensorData>()
-            while (true) {
-                batch += queue.poll() ?: break
-            }
-            if (batch.isNotEmpty()) {
-                if (!rateSet) {
-                    algo.syncEegSampleRate(batch)
-                    rateSet = true
-                }
-                algo.safePush(batch.toTypedArray())
-            }
-            algoRows(algo.safeResult("EEG")).forEach { row -> row[0].toIntOrNull()?.let { steps.add(it) } }
-            delay(100)
-        }
-    } finally {
-        runCatching { p.stopDataNotification() }
-    }
-    return steps.size
-}
-
 val paramCases = listOf(
     // ---- PARAM-BND：参数边界 ----------------------------------------------------------
     auto("PARAM-BND-001", "setParam 非法 value 被拒绝，不崩溃", CHAPTER, Priority.P0) {
@@ -184,69 +140,6 @@ val paramCases = listOf(
         }
         details.joinToString("; ")
     },
-    auto("PARAM-BND-004", "算法 EEG_SAMPLE_RATE 非法值被拒绝", CHAPTER, Priority.P1, 60_000) {
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            val valid = "1000"
-            val setValid = algo.safeSetParam("EEG_SAMPLE_RATE", valid)
-            check(!algoError(setValid), "setParam(EEG_SAMPLE_RATE, $valid) 应成功，实际=$setValid")
-
-            for (bad in listOf("0", "999", "", "abc")) {
-                val ret = algo.safeSetParam("EEG_SAMPLE_RATE", bad)
-                check(algoError(ret), "setParam(EEG_SAMPLE_RATE, '$bad') 应被拒绝，实际=$ret")
-                val read = algo.safeGetParam("EEG_SAMPLE_RATE")
-                check(!algoError(read), "非法值后 getParam(EEG_SAMPLE_RATE) 不应报错: $read")
-                check(
-                    read.contains(valid),
-                    "非法值 '$bad' 不应改变当前采样率（应仍为 $valid，实际=$read）",
-                )
-            }
-            "invalid values rejected, kept $valid"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("PARAM-BND-005", "算法 EEG_REFRESH_RATE 非法值被拒绝", CHAPTER, Priority.P2, 60_000) {
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            val setValid = algo.safeSetParam("EEG_REFRESH_RATE", "1")
-            log("setParam(EEG_REFRESH_RATE, 1) -> $setValid")
-            if (algoError(setValid) && setValid.contains("Not supported", ignoreCase = true)) {
-                // 参数在当前 AAR 未实现：非法值也只会返回 Not supported，校验没有区分度，
-                // 与 PARAM-FUNC-016 同口径记 SKIP，避免空过成“通过”。
-                skip("当前 SDK 算法不支持 EEG_REFRESH_RATE（$setValid），非法值校验无意义")
-            }
-            for (bad in listOf("-1", "9999", "")) {
-                val ret = algo.safeSetParam("EEG_REFRESH_RATE", bad)
-                check(algoError(ret), "setParam(EEG_REFRESH_RATE, '$bad') 应被拒绝，实际=$ret")
-            }
-            val read = algo.safeGetParam("EEG_REFRESH_RATE")
-            log("非法值后 getParam(EEG_REFRESH_RATE) -> $read")
-            if (!algoError(read)) {
-                check(read.contains("1"), "非法值不应改变 EEG_REFRESH_RATE（应仍为 1，实际=$read）")
-            }
-            "invalid values rejected"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("PARAM-BND-006", "算法未知 key 返回错误", CHAPTER, Priority.P1, 60_000) {
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            val set = algo.safeSetParam("UNKNOWN_KEY", "X")
-            val get = algo.safeGetParam("UNKNOWN_KEY")
-            val result = algo.safeResult("UNKNOWN")
-            check(algoError(set), "setParam(未知 key) 应返回错误，实际=$set")
-            check(algoError(get), "getParam(未知 key) 应返回错误，实际=$get")
-            check(algoError(result), "getResult(未知类型) 应返回错误，实际=$result")
-            "unknown key/result rejected"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
 
     // ---- PARAM-FUNC：参数功能 ---------------------------------------------------------
     auto("PARAM-FUNC-001", "流开关 ON/OFF 回读一致，无独立开关/不支持流被拒绝", CHAPTER, Priority.P0) {
@@ -299,13 +192,17 @@ val paramCases = listOf(
     auto("PARAM-FUNC-002", "滤波参数 ON/OFF 回读一致", CHAPTER) {
         val p = connected()
 
+        // spec 未声明滤波能力才跳过；声明了就必须能以 FILTER 聚合列表读到，否则属能力不符（FAIL）
+        val declaredFilters = TestConfig.targetSpec().filters.filterValues { it }.keys
+        if (declaredFilters.isEmpty()) skip("spec 未声明 FILTER 能力")
         // 以 getParam("FILTER") 聚合列表为准：单键 getParam 可能返回 Not supported（实测 FILTER_50HZ）
         val agg = safeGetParam(p, "FILTER")
-        if (isError(agg) || !agg.contains("|")) {
-            skip("设备无 FILTER 聚合开关（$agg），spec 声明与实际能力不一致，记为 SKIP")
-        }
+        check(
+            !isError(agg) && agg.contains("|"),
+            "spec 声明了 FILTER($declaredFilters)，但设备 getParam(FILTER) 返回 $agg",
+        )
         val entries = parseSwitches(agg)
-        if (entries.isEmpty()) skip("FILTER 列表无法解析: $agg")
+        check(entries.isNotEmpty(), "FILTER 列表无法解析: $agg")
         log("FILTER 开关: $entries")
 
         val failed = mutableListOf<String>()
@@ -505,10 +402,6 @@ val paramCases = listOf(
         check(rejected, "未知 key 应返回 Error，实际=$ret")
         "unknown key rejected"
     },
-    manual("PARAM-FUNC-009", "NEUCIR_* 参数（非 NeuCir 设备不适用）", CHAPTER, Priority.P2,
-        steps = listOf(
-            "Android 不适用：待测设备非 NeuCir 设备，NEUCIR_* 参数不适用（Instrumentation 侧 @Ignore）。",
-        )),
     auto("PARAM-FUNC-010", "DEBUG_BLE_DATA_PATH / DEBUG_LOG_PATH 读写", CHAPTER) {
         val p = connected()
 
@@ -626,76 +519,5 @@ val paramCases = listOf(
         "rates=${sr.rates} original=$original"
     },
 
-    // ---- SensorAlgo：算法参数 ----------------------------------------------------------
-    auto("PARAM-FUNC-014", "算法 EEG_SAMPLE_RATE 三档可设置并回读", CHAPTER, Priority.P0, 60_000) {
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            for (v in listOf("250", "500", "1000")) {
-                val ret = algo.safeSetParam("EEG_SAMPLE_RATE", v)
-                check(!algoError(ret), "setParam(EEG_SAMPLE_RATE, $v) 应成功，实际=$ret")
-                check(ret.contains("OK", ignoreCase = true), "setParam(EEG_SAMPLE_RATE, $v) 应返回 OK，实际=$ret")
-                val read = algo.safeGetParam("EEG_SAMPLE_RATE")
-                check(!algoError(read), "getParam(EEG_SAMPLE_RATE) 报错: $read")
-                check(read.contains(v), "EEG_SAMPLE_RATE 回读应为 $v，实际=$read")
-            }
-            "250/500/1000 OK"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("PARAM-FUNC-015", "算法 CLONE 开关生效", CHAPTER, Priority.P1, 120_000,
-        requires = setOf("NTF_EEG")) {
-        val samples = collectAlgoBatches("NTF_EEG", 4_000, 4_000)
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            algo.syncEegSampleRate(samples)
-
-            val cloneOn = algo.safeSetParam("CLONE", "True")
-            check(!algoError(cloneOn), "setParam(CLONE, True) 应成功，实际=$cloneOn")
-            check(algo.safePush(samples.toTypedArray()), "CLONE=True pushSamples 返回 false")
-            val onResult = algo.safeResult("EEG")
-            check(!algoError(onResult), "CLONE=True getResult 报错: $onResult")
-            check(algoRows(onResult).isNotEmpty(), "CLONE=True 应能读到结果行: $onResult")
-
-            val cloneOff = algo.safeSetParam("CLONE", "False")
-            check(!algoError(cloneOff), "setParam(CLONE, False) 应成功，实际=$cloneOff")
-            check(algo.safePush(samples.toTypedArray()), "CLONE=False pushSamples 返回 false")
-            // CLONE=False 只要求「不越界、不崩溃」，结果是否保留由 SDK 语义决定，仅记录
-            val offResult = algo.safeResult("EEG")
-            log("CLONE=False getResult -> ${offResult.trim().take(80)}")
-            "clone=True rows=${algoRows(onResult).size} clone=False='${offResult.trim().take(40)}'"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
-    auto("PARAM-FUNC-016", "算法 EEG_REFRESH_RATE 控制输出频率", CHAPTER, Priority.P1, 180_000,
-        requires = setOf("NTF_EEG")) {
-        val algo = SensorAlgo()
-        check(algo.safeInit(), "SensorAlgo.init 返回 false")
-        try {
-            val setOne = algo.safeSetParam("EEG_REFRESH_RATE", "1")
-            if (algoError(setOne)) {
-                // 实测当前 AAR 的 SensorAlgo 未实现该参数（setParam -> "Error: Not supported"）。
-                // 按“能力不支持记 SKIP、其它错误判 FAIL”的口径处理，避免把 SDK 缺能力误报成用例失败。
-                if (setOne.contains("Not supported", ignoreCase = true)) {
-                    skip("当前 SDK 算法不支持 EEG_REFRESH_RATE（$setOne），无法验证刷新频率")
-                }
-                check(false, "setParam(EEG_REFRESH_RATE, 1) 应成功，实际=$setOne")
-            }
-            val one = countRefreshSteps(algo, 5)
-
-            algo.reset()
-            val setZero = algo.safeSetParam("EEG_REFRESH_RATE", "0")
-            check(!algoError(setZero), "setParam(EEG_REFRESH_RATE, 0) 应成功，实际=$setZero")
-            val zero = countRefreshSteps(algo, 5)
-
-            check(one in 1..15, "EEG_REFRESH_RATE=1 时 5s 内应约每秒一行（实际 STEP 数=$one）")
-            check(zero >= 1, "EEG_REFRESH_RATE=0 时 5s 内应至少产出 1 行（实际=$zero）")
-            "refresh=1 -> $one 行/5s; refresh=0 -> $zero 行/5s"
-        } finally {
-            runCatching { algo.destroy() }
-        }
-    },
+    // ---- SensorAlgo 算法参数用例（1.5.0 起公共 SDK 移除该模块）已删除 -----------------------
 )

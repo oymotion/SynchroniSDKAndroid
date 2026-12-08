@@ -492,52 +492,5 @@ val asyncCases = run {
             "results=$results"
         },
 
-        // =====================================================================================
-        // ASYNC-FUNC-013 ~ 015：SensorAlgo suspend 扩展（init 幂等 / destroy 后复用）
-        // =====================================================================================
-        auto("ASYNC-FUNC-013", "SensorAlgo init 成功后 hasInit=true", chapter, Priority.P0) {
-            val algo = SensorAlgo()
-            try {
-                check(algo.safeInit(), "SensorAlgo.init 应返回 True")
-                check(algo.hasInit(), "init 后 hasInit 应为 true")
-                "init=true hasInit=true"
-            } finally {
-                runCatching { algo.destroy() }
-            }
-        },
-        auto("ASYNC-FUNC-014", "SensorAlgo init 重复调用幂等", chapter, Priority.P1) {
-            val algo = SensorAlgo()
-            try {
-                check(algo.safeInit(), "首次 init 应返回 True")
-                val second = algo.safeInit()
-                check(second, "重复 init 应返回 True，实际=$second")
-                check(algo.hasInit(), "重复 init 后 hasInit 应保持 true")
-                "init x2 OK"
-            } finally {
-                runCatching { algo.destroy() }
-            }
-        },
-        // AAR 的 SensorAlgo.destroy() 会把 nativeHandle 置 0 并销毁 native 对象，该实例从此失效：
-        // 再调 init() 走 nativeHandle==0 分支直接回调 0（false），不会再进 nativeInit。
-        // 因此「destroy 后复用」在 Android 上只能新建实例，不能对旧实例重新 init。
-        auto("ASYNC-FUNC-015", "SensorAlgo destroy 后可重新 init", chapter, Priority.P1) {
-            val algo = SensorAlgo()
-            var reused: SensorAlgo? = null
-            try {
-                check(algo.safeInit(), "首次 init 应返回 True")
-                algo.destroy()
-                check(!algo.hasInit(), "destroy 后 hasInit 应为 false")
-                val again = algo.safeInit()
-                log("destroy 后同一实例 init -> $again（AAR 已置 nativeHandle=0，预期 false）")
-
-                reused = SensorAlgo()
-                check(reused.safeInit(), "destroy 后新建实例 init 应返回 True")
-                check(reused.hasInit(), "新实例 init 后 hasInit 应为 true")
-                "destroy -> new instance init OK (same-instance retry=$again)"
-            } finally {
-                runCatching { algo.destroy() }
-                runCatching { reused?.destroy() }
-            }
-        },
     )
 }

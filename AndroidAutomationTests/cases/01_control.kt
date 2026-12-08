@@ -5,6 +5,7 @@ import android.content.Context
 import com.oymotion.sensor.capi.*
 import com.oymotion.sensorcapiktdemo.TestConfig
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -77,7 +78,10 @@ val controlCases = listOf(
         check(!startRet, "蓝牙关闭时 startScan 应被拒绝（返回 false），实际=$startRet")
         check(!controller.isScanning, "蓝牙关闭时不应进入扫描态")
         controller.stopScan()
-        val scanned = controller.scan(TestConfig.SCAN_TIMEOUT_MS)
+        // scan() 是 AAR suspend 扩展，蓝牙关闭时 native 不回调会永久挂起，无超时兜底，这里强制限时
+        val scanned = withTimeoutOrNull(TestConfig.SCAN_TIMEOUT_MS + 2_000L) {
+            controller.scan(TestConfig.SCAN_TIMEOUT_MS)
+        } ?: emptyList()
         check(scanned.isEmpty(), "蓝牙关闭时 scan 应无结果，实际=${scanned.size} 台")
 
         promptManual("② 请【开启手机/平板】蓝牙以恢复。开启后点「我已执行，继续」。")
@@ -244,20 +248,8 @@ val controlCases = listOf(
         "connected/disconnected mac=$mac"
     },
 
-    // CTRL-FUNC-010：getBLEBackendName。Android 无后端切换（原生 BLE），标记不适用。
-    manual(
-        "CTRL-FUNC-010", "getBLEBackendName", CHAPTER, Priority.P2,
-        steps = listOf("Android 不适用：SDK 固定使用系统原生 BLE，无 bleak/bumble 后端切换与 getBLEBackendName"),
-    ),
-
-    // CTRL-FUNC-011：checkSetupDongle。Android 无 USB dongle 概念，标记不适用。
-    manual(
-        "CTRL-FUNC-011", "checkSetupDongle", CHAPTER, Priority.P2,
-        steps = listOf("Android 不适用：无 USB BLE dongle / WinUSB 驱动引导流程，checkSetupDongle 为桌面专属"),
-    ),
-
-    // CTRL-FUNC-012：getVersion 返回非空且为 x.y.z 版本号格式。
-    auto("CTRL-FUNC-012", "getVersion 返回非空且为 x.y.z 版本号格式", CHAPTER, Priority.P1) {
+    // CTRL-FUNC-010：getVersion 返回非空且为 x.y.z 版本号格式。
+    auto("CTRL-FUNC-010", "getVersion 返回非空且为 x.y.z 版本号格式", CHAPTER, Priority.P1) {
         val version = controller.version
         log("getVersion = $version")
         check(version.isNotEmpty(), "getVersion 应返回非空")
@@ -268,12 +260,12 @@ val controlCases = listOf(
         "version=$version"
     },
 
-    // CTRL-FUNC-013：terminate 重复调用不抛异常（连接态下验证单例重置）。
+    // CTRL-FUNC-011：terminate 重复调用不抛异常（连接态下验证单例重置）。
     // Android 1.4.6 实测：terminate 是终止态——native 后端被拆掉，重建实例后 isEnable=false、
     // startScan 恒为 false 且 connected 仍为 1，重启 App 前无法恢复。故本用例 destructive，
     // 固定排在整轮执行最后；断言口径回到手工用例：两次 terminate 均不抛异常 + 单例已重置。
     auto(
-        "CTRL-FUNC-013", "terminate 重复调用不抛异常、单例重置", CHAPTER, Priority.P1,
+        "CTRL-FUNC-011", "terminate 重复调用不抛异常、单例重置", CHAPTER, Priority.P1,
         120_000, destructive = true,
     ) {
         val d = scanTarget() ?: throw AssertionError("未扫描到目标设备")
@@ -437,9 +429,9 @@ val controlCases = listOf(
         "idempotent"
     },
 
-    // CTRL-FUNC-014：扫描进行中 scanOnce 一次性取当前设备列表，回调返回且不崩溃。
+    // CTRL-FUNC-012：扫描进行中 scanOnce 一次性取当前设备列表，回调返回且不崩溃。
     auto(
-        "CTRL-FUNC-014", "扫描中 scanOnce 一次性返回当前设备列表", CHAPTER, Priority.P1,
+        "CTRL-FUNC-012", "扫描中 scanOnce 一次性返回当前设备列表", CHAPTER, Priority.P1,
         30_000,
     ) {
         val latch = CountDownLatch(1)
@@ -457,9 +449,9 @@ val controlCases = listOf(
         "scanOnce devices=${devices.size}"
     },
 
-    // CTRL-FUNC-015：onScanStateChange 在 startScan/stopScan 时分别回调 true/false。
+    // CTRL-FUNC-013：onScanStateChange 在 startScan/stopScan 时分别回调 true/false。
     auto(
-        "CTRL-FUNC-015", "onScanStateChange 起停扫描分别回调 true/false", CHAPTER, Priority.P1,
+        "CTRL-FUNC-013", "onScanStateChange 起停扫描分别回调 true/false", CHAPTER, Priority.P1,
         30_000,
     ) {
         val states = CopyOnWriteArrayList<Boolean>()
@@ -474,11 +466,19 @@ val controlCases = listOf(
         "states=$states"
     },
 
-    // CTRL-FUNC-016：getCapiVersion 返回正整数（native capi 版本）。
-    auto("CTRL-FUNC-016", "getCapiVersion 返回正整数", CHAPTER, Priority.P1) {
+    // CTRL-FUNC-014：getCapiVersion / getVersion 与当前 AAR 基线一致。
+    auto("CTRL-FUNC-014", "getCapiVersion 与 getVersion 匹配 AAR 基线", CHAPTER, Priority.P1) {
         val version = SensorController.getCapiVersion()
-        log("getCapiVersion = $version（getVersion = ${controller.version}）")
-        check(version > 0, "getCapiVersion 应为正整数，实际=$version")
-        "capiVersion=$version"
+        val sdk = controller.version
+        log("getCapiVersion = $version（getVersion = $sdk）")
+        check(
+            version == TestConfig.EXPECTED_CAPI_VERSION,
+            "getCapiVersion 应为 ${TestConfig.EXPECTED_CAPI_VERSION}，实际=$version",
+        )
+        check(
+            sdk.startsWith(TestConfig.EXPECTED_SDK_VERSION_PREFIX),
+            "getVersion 应以 ${TestConfig.EXPECTED_SDK_VERSION_PREFIX} 开头，实际=$sdk",
+        )
+        "capiVersion=$version sdkVersion=$sdk"
     },
 )

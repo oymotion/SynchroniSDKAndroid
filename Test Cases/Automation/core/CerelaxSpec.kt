@@ -93,7 +93,7 @@ object CerelaxSpec {
         }
         // 首选聚合类型
         if (got[DataType.NTF_IMU] == spec.channels("NTF_IMU")) return true
-        // 其次按 spec 声明的子流逐一校验（Cerelax: ACC3+GYRO3；gForceMax/OB6000C: +EULER3+QUAT4）
+        // 其次按 spec 声明的子流逐一校验（如 ACC3+GYRO3，或再加 EULER3+QUAT4）
         var checked = 0
         for ((subKey, type) in IMU_SUB_TYPE_BY_COUNT) {
             val expected = spec.imuSubChannels[subKey] ?: 0

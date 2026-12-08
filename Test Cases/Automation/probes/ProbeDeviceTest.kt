@@ -28,7 +28,7 @@ import kotlin.coroutines.resume
  * -> 生成 spec 骨架，写 `files/automation/probes/probe_<identity>.json` 与 `latest_probe.json`。
  *
  * 运行参数（instrumentation arguments）：
- *   probeIdentity : 蓝牙地址后四位（如 850B），不传则按 probeIndex 或逐台扫描
+ *   probeIdentity : 蓝牙地址后四位（如 9A9B），不传则按 probeIndex 或逐台扫描
  *   probeIndex    : 扫描结果下标（从 0 开始）
  *   streamSeconds : 起流采样时长（秒，默认 5）
  *
@@ -115,10 +115,16 @@ class ProbeDeviceTest {
         val measured = measureStreams(profile, streamSeconds)
 
         val name = device.name.orEmpty()
-        val identity = Regex("\\(([0-9A-Fa-f]{4})\\)").find(name)?.groupValues?.get(1)
+        // 已登记设备优先（identity/model 以 config.json 为准）。固件 modelName 不可靠：
+        // 实测部分型号上报的 modelName 与登记型号不一致，直接用它命名会生成错误的 spec。
+        val registered = TestConfig.deviceByMac(device.mac)
+        val identity = registered?.identity
+            ?: Regex("\\(([0-9A-Fa-f]{4})\\)").find(name)?.groupValues?.get(1)
             ?: device.mac.replace(":", "").takeLast(4).uppercase()
         val namePrefix = name.substringBefore('(').trim().ifBlank { info.modelName.orEmpty() }
-        val model = info.modelName?.takeIf { it.isNotBlank() } ?: namePrefix
+        val model = registered?.model?.takeIf { it.isNotBlank() }
+            ?: info.modelName?.takeIf { it.isNotBlank() }
+            ?: namePrefix
 
         return JSONObject().apply {
             put("model", model)
@@ -274,12 +280,15 @@ class ProbeDeviceTest {
             })
         }
         if (((streams.optJSONObject("NTF_IMPEDANCE")?.optInt("channels", 0)) ?: 0) > 0) {
+            // 阻抗跟随的共流按设备实际能力推断：有 EEG 跟 EEG，否则跟 EMG。
+            val impedanceCoStream =
+                if (((streams.optJSONObject("NTF_EEG")?.optInt("channels", 0)) ?: 0) > 0) "NTF_EEG" else "NTF_EMG"
             sampleRates.put("IMPEDANCE", JSONObject().apply {
                 put("rates", JSONArray(listOf("1")))
                 put("default", "1")
                 put("stream", "NTF_IMPEDANCE")
                 put("settable", false)
-                put("coStream", "NTF_EEG")
+                put("coStream", impedanceCoStream)
             })
         }
 

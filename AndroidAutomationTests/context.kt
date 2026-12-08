@@ -3,7 +3,6 @@ package com.oymotion.sensorcapiktdemo.automation
 import android.content.Context
 import com.oymotion.sensor.capi.*
 import com.oymotion.sensorcapiktdemo.TestConfig
-import com.oymotion.sensorcapiktdemo.cerelaxpro.CerelaxSpec
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -165,7 +164,7 @@ class TestContext(
                 TestConfig.POWER_REFRESH_MS,
             )
             if (!inited) {
-                // 偶发 init 失败（实测 gForceMax：fetchDeviceInfo 命令 0x02 超时 30s，init result=0），
+                // 偶发 init 失败（fetchDeviceInfo 命令 0x02 超时、init result=0），
                 // 属 BLE 链路抖动；与 connectWithRetry 同口径，断开重连后重试一次，仍失败才判 FAIL。
                 log("init 失败，断开重连后重试一次")
                 runCatching { profile.disconnect() }
@@ -307,7 +306,7 @@ class TestContext(
     }
 }
 
-// ---- SensorAlgo 用例共享辅助（Android SDK 独有能力） -------------------------
+// ---- 参数调用共享辅助 ---------------------------------------------------------
 
 /**
  * 算法/参数调用的错误判定。
@@ -345,150 +344,4 @@ private suspend fun algoCall(timeoutMs: Long, block: suspend () -> String): Stri
         }
     } ?: "Error: 调用超时（${timeoutMs}ms）"
 
-/** SensorAlgo.init：native 只回调完成码（True=成功）；超时/异常按 False 处理。 */
-internal suspend fun SensorAlgo.safeInit(timeoutMs: Long = 15_000): Boolean =
-    withTimeoutOrNull(timeoutMs) {
-        try {
-            init()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            false
-        }
-    } ?: false
 
-internal suspend fun SensorAlgo.safeSetParam(key: String, value: String, timeoutMs: Long = 5_000): String =
-    algoCall(timeoutMs) { setParam(key, value) }
-
-internal suspend fun SensorAlgo.safeGetParam(key: String, timeoutMs: Long = 5_000): String =
-    algoCall(timeoutMs) { getParam(key) }
-
-internal suspend fun SensorAlgo.safeResult(type: String, timeoutMs: Long = 5_000): String =
-    algoCall(timeoutMs) { getResult(type) }
-
-/** SensorAlgo.pushSamples：true=该批被接受；false=拒绝/异常/超时。 */
-internal suspend fun SensorAlgo.safePush(samples: Array<SensorData>, timeoutMs: Long = 15_000): Boolean =
-    withTimeoutOrNull(timeoutMs) {
-        try {
-            pushSamples(samples, "")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            false
-        }
-    } ?: false
-
-/** 把批次标称采样率同步给算法；标称非法（<=0）时跳过，避免传 "0" 污染参数。 */
-internal suspend fun SensorAlgo.syncEegSampleRate(samples: List<SensorData>) {
-    val rate = samples.firstOrNull()?.sampleRate?.toInt() ?: 0
-    if (rate > 0) safeSetParam("EEG_SAMPLE_RATE", rate.toString())
-}
-
-internal suspend fun TestContext.withAlgo(body: suspend TestContext.(SensorAlgo) -> String): String {
-    val algo = SensorAlgo()
-    check(algo.safeInit(), "SensorAlgo.init 返回 false")
-    check(algo.hasInit(), "SensorAlgo.hasInit=false")
-    return try {
-        body(algo)
-    } finally {
-        runCatching { algo.destroy() }
-    }
-}
-
-/**
- * 采集指定流的数据批次（clone 后返回），供 SensorAlgo 推送。
- *
- * [minDurationMs] 用于满足算法的数据时间窗（如 PPG 需要更长窗口）；两个条件都满足才返回。
- */
-internal suspend fun TestContext.collectAlgoBatches(
-    streamKey: String,
-    minSamples: Int,
-    minDurationMs: Long = 0,
-    timeoutMs: Long = 60_000,
-    profile: SensorProfile? = null,
-): List<SensorData> {
-    // 同一用例内多次采集必须复用已连接 profile：BLE 设备连接后停止广播，
-    // 重复 connected() 内部的扫描会找不到目标设备（DATA-ROB-004 / DATA-FUNC-011）。
-    val p = profile ?: connected()
-    val paramKey = CerelaxSpec.paramKey(streamKey)
-    val onRet = try {
-        p.setParam(paramKey, "ON")
-    } catch (e: Exception) {
-        "Error: ${e.message ?: e.javaClass.simpleName}"
-    }
-    check(!algoError(onRet), "$paramKey=ON 被拒绝（$onRet）")
-
-    val types = CerelaxSpec.dataTypesForKey(streamKey).toSet()
-    val queue = ConcurrentLinkedQueue<SensorData>()
-    p.setOnDataListener { _, list ->
-        list.filter { it.dataType in types }.forEach { queue.offer(it.clone()) }
-    }
-    check(p.startDataNotification(), "startDataNotification 失败")
-    val startedAt = System.currentTimeMillis()
-    try {
-        waitFor(
-            {
-                queue.sumOf { it.sampleCount } >= minSamples &&
-                    System.currentTimeMillis() - startedAt >= minDurationMs
-            },
-            timeoutMs,
-            "$streamKey 采集（≥$minSamples 样本 / ≥${minDurationMs}ms）",
-        )
-    } finally {
-        runCatching { p.stopDataNotification() }
-    }
-    check(queue.isNotEmpty(), "$streamKey 未采集到数据")
-    return queue.toList()
-}
-
-/**
- * 把 getResult() 输出规范化为「表头 + 数据行」布局。
- *
- * SDK 1.4.6 实测 EEG/PPG 返回单行 KEY|VALUE 序列，例如
- * `STEP|1|TIMESTAMP|1795493107.894|VALID|1|RELAX|-1|CONCENTRATE|0|POSITION|0`；
- * 手工用例文档描述的是 `STEP|TIMESTAMP|...` 表头 + 全数值数据行。
- * 这里只展开 KEY|VALUE 形态（键非数值、值可解析为数值），其余行原样保留，
- * 让 [algoRows]/[algoHeader]/[algoStep] 两种格式共用一套解析。
- */
-internal fun normalizeAlgoResult(result: String): String =
-    result.lineSequence().joinToString("\n") { raw ->
-        val tokens = raw.trim().split('|').map { it.trim() }
-        val isKeyValue = tokens.size >= 4 && tokens.size % 2 == 0 &&
-            tokens.filterIndexed { i, _ -> i % 2 == 0 }.all { it.isNotEmpty() && it.toDoubleOrNull() == null } &&
-            tokens.filterIndexed { i, _ -> i % 2 == 1 }.all { it.isNotEmpty() && it.toDoubleOrNull() != null }
-        if (isKeyValue) {
-            tokens.filterIndexed { i, _ -> i % 2 == 0 }.joinToString("|") + "\n" +
-                tokens.filterIndexed { i, _ -> i % 2 == 1 }.joinToString("|")
-        } else {
-            raw
-        }
-    }
-
-/** 结果文本中的数据行（跳过 `STEP|...` 表头；NO_HEADER 输出全部是数据行）。 */
-internal fun algoRows(result: String): List<List<String>> =
-    normalizeAlgoResult(result).lineSequence()
-        .map { it.trim() }
-        .filter { it.contains('|') }
-        .map { line -> line.split('|').map { it.trim() } }
-        .filter { it.firstOrNull()?.toIntOrNull() != null }
-        .toList()
-
-/** 结果里的表头行（如 `STEP|TIMESTAMP|VALID|RELAX|CONCENTRATE|POSITION`），无表头返回 null。 */
-internal fun algoHeader(result: String): List<String>? =
-    normalizeAlgoResult(result).lineSequence()
-        .map { it.trim() }
-        .filter { it.contains('|') }
-        .map { line -> line.split('|').map { it.trim() } }
-        .firstOrNull { it.firstOrNull()?.equals("STEP", ignoreCase = true) == true }
-
-/** 按表头字段名取值，表头缺失时用 [fallback] 下标。 */
-internal fun algoField(row: List<String>, header: List<String>?, name: String, fallback: Int): String? {
-    val byName = header?.indexOfFirst { it.equals(name, ignoreCase = true) } ?: -1
-    return row.getOrNull(if (byName >= 0) byName else fallback)
-}
-
-/** 取最后一行结果的 STEP（无数据行时抛断言）。 */
-internal fun algoStep(result: String): Int {
-    val row = algoRows(result).lastOrNull() ?: throw AssertionError("结果中没有数据行: ${result.trim()}")
-    return row[0].toIntOrNull() ?: throw AssertionError("STEP 字段不可解析: $row")
-}

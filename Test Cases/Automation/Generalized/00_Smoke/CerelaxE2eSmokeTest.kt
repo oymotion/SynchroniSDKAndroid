@@ -67,7 +67,12 @@ class CerelaxE2eSmokeTest {
     fun e2eSmoke_fullChain() = runBlocking<Unit> {
         // 1) 环境：蓝牙已开启
         assertTrue("前置条件不满足：电脑蓝牙未开启（isEnable == false）", controller.isEnable())
-        CerelaxTestSupport.log("sdk version = ${controller.getVersion()}")
+        val sdkVersion = controller.getVersion()
+        CerelaxTestSupport.log("sdk version = $sdkVersion")
+        assertTrue(
+            "SDK 版本应以 ${TestConfig.EXPECTED_SDK_VERSION_PREFIX} 开头，实际=$sdkVersion",
+            sdkVersion.startsWith(TestConfig.EXPECTED_SDK_VERSION_PREFIX),
+        )
         val binsBefore = findBins().map { it.absolutePath }.toSet()
 
         // 2) 扫描匹配
